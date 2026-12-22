@@ -21,6 +21,9 @@ fn main() -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
         .with_decorations(!platform::is_windows_native())
+        .with_resizable(!platform::is_windows_native())
+        .with_minimize_button(false)
+        .with_maximize_button(false)
         .with_transparent(true)
         .with_always_on_top()
         .with_position([0.0, 0.0])
@@ -29,6 +32,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        persist_window: false,
         ..Default::default()
     };
 

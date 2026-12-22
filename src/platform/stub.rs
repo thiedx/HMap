@@ -15,6 +15,8 @@ pub fn is_escape_down() -> bool {
 
 pub fn apply_window_passthrough(_window_title: &str, _passthrough: bool) {}
 
+pub fn maintain_overlay_window(_window_title: &str, _passthrough: bool, _force_topmost: bool) {}
+
 pub fn capture_screen_region(_x: i32, _y: i32, _width: i32, _height: i32) -> Option<CapturedFrame> {
     None
 }

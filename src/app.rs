@@ -65,6 +65,7 @@ pub struct HMapApp {
     locked_visible: bool,
     panel_open: bool,
     last_passthrough: Option<bool>,
+    was_overlay_active: bool,
     frame_count: u32,
     passthrough_reassert_frames: u8,
 
@@ -121,6 +122,7 @@ impl HMapApp {
             locked_visible: false,
             panel_open: initial_panel,
             last_passthrough: None,
+            was_overlay_active: false,
             frame_count: 0,
             passthrough_reassert_frames: 0,
             recording_hotkey: None,
@@ -236,7 +238,7 @@ impl HMapApp {
         self.set_toast("已从磁盘重新加载配置与点位数据");
     }
 
-    fn sync_passthrough(&mut self, ctx: &egui::Context) {
+    fn sync_passthrough(&mut self, ctx: &egui::Context, overlay_active: bool) {
         self.frame_count = self.frame_count.saturating_add(1);
         let desired_passthrough = !self.panel_open;
 
@@ -247,16 +249,26 @@ impl HMapApp {
             return;
         }
 
-        if self.last_passthrough != Some(desired_passthrough) {
-            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(desired_passthrough));
+        let mode_changed = self.last_passthrough != Some(desired_passthrough);
+        let just_activated = !self.was_overlay_active && overlay_active;
+        self.was_overlay_active = overlay_active;
+
+        if mode_changed {
+            // On Windows, manage GWL_EXSTYLE exclusively in platform::windows so winit's
+            // set_cursor_hittest never overwrites WS_EX_NOACTIVATE / WS_EX_TOOLWINDOW.
+            if !platform::is_windows_native() {
+                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(desired_passthrough));
+            }
             platform::apply_window_passthrough(WINDOW_TITLE, desired_passthrough);
             self.last_passthrough = Some(desired_passthrough);
             self.passthrough_reassert_frames = 3;
             ctx.request_repaint();
         } else if self.passthrough_reassert_frames > 0 {
-            platform::apply_window_passthrough(WINDOW_TITLE, desired_passthrough);
+            platform::maintain_overlay_window(WINDOW_TITLE, desired_passthrough, true);
             self.passthrough_reassert_frames -= 1;
             ctx.request_repaint();
+        } else {
+            platform::maintain_overlay_window(WINDOW_TITLE, desired_passthrough, just_activated);
         }
     }
 
@@ -2038,7 +2050,7 @@ impl eframe::App for HMapApp {
                 TriggerMode::ToggleTab => self.overlay_toggled_visible,
             };
 
-        self.sync_passthrough(ctx);
+        self.sync_passthrough(ctx, overlay_active);
 
         let screen_rect = ctx.screen_rect();
         // Allocate the interactive background canvas inside CentralPanel (Order::Background) so
@@ -2072,7 +2084,7 @@ impl eframe::App for HMapApp {
         let interval = if self.panel_open || overlay_active || self.recording_hotkey.is_some() {
             Duration::from_millis(16)
         } else {
-            Duration::from_millis(25)
+            Duration::from_millis(20)
         };
         ctx.request_repaint_after(interval);
     }

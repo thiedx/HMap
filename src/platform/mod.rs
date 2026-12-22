@@ -121,6 +121,10 @@ pub fn apply_window_passthrough(window_title: &str, passthrough: bool) {
     imp::apply_window_passthrough(window_title, passthrough)
 }
 
+pub fn maintain_overlay_window(window_title: &str, passthrough: bool, force_topmost: bool) {
+    imp::maintain_overlay_window(window_title, passthrough, force_topmost)
+}
+
 pub fn capture_screen_region(x: i32, y: i32, width: i32, height: i32) -> Option<CapturedFrame> {
     imp::capture_screen_region(x, y, width, height)
 }
