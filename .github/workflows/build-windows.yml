@@ -1,0 +1,43 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        run: cargo test --lib
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run tests on Windows
+        run: cargo test
+      - name: Build release executable
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Package HMap bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/HMap | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/hmap.exe dist/HMap/
+          Copy-Item config.json dist/HMap/
+          Copy-Item README.md dist/HMap/
+          Copy-Item -Recurse data dist/HMap/data
+          Compress-Archive -Path dist/HMap/* -DestinationPath dist/HMap-windows-x64.zip -Force
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HMap-windows-x64
+          path: dist/HMap-windows-x64.zip

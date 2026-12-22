@@ -1,0 +1,10 @@
+/target
+Cargo.lock
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+data/backgrounds/*.png
+data/backgrounds/*.jpg
+data/backgrounds/*.webp
+!data/backgrounds/.gitkeep

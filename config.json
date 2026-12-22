@@ -1,0 +1,30 @@
+{
+  "active_map": "stillwater_bayou",
+  "trigger_mode": "hold_tab",
+  "map_rect": {
+    "x": 0.269375,
+    "y": 0.09,
+    "width": 0.46125,
+    "height": 0.82
+  },
+  "lock_square": true,
+  "icon_scale": 1.0,
+  "opacity": 0.92,
+  "filters": {
+    "spawn": true,
+    "workbench": true,
+    "cash_register": true,
+    "watchtower": true,
+    "cache": true,
+    "show_labels": false,
+    "show_compounds": false,
+    "show_hud_badge": true
+  },
+  "auto_detect": {
+    "enabled": true,
+    "delay_ms": 140,
+    "min_confidence": 0.78,
+    "cooldown_ms": 1500
+  },
+  "custom_background_dir": "data/backgrounds"
+}

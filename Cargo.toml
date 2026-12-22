@@ -1,0 +1,31 @@
+[package]
+name = "hmap"
+version = "0.1.0"
+edition = "2021"
+description = "EAC-safe Hunt: Showdown 1896 tactical map overlay with hold-Tab display, auto map detection, and built-in visual POI editor"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = true }
+egui = "0.31.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+anyhow = "1.0"
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
