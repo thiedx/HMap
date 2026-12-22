@@ -4,14 +4,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Layout, Order, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind,
+    Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontData, FontDefinitions,
+    FontFamily, FontId, Layout, Order, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
 };
 
-use crate::detector::{
-    compute_fingerprint, fingerprint_from_image_file, identify_map, DEFAULT_GRID_SIZE,
-};
 use crate::icons::{draw_marker, draw_ui_swatch_dot};
 use crate::model::{
     AppConfig, HotkeyAction, HotkeyConfig, KeyCode, MapData, MapId, MapRect, Marker,
@@ -27,7 +24,7 @@ const BG_WINDOW: Color32 = Color32::from_rgb(15, 19, 26);
 const BG_CARD: Color32 = Color32::from_rgb(22, 27, 36);
 const BG_CARD_ALT: Color32 = Color32::from_rgb(28, 34, 46);
 const BORDER_SUBTLE: Color32 = Color32::from_rgb(40, 48, 62);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(234, 239, 247);
+const TEXT_PRIMARY: Color32 = Color32::WHITE;
 const TEXT_MUTED: Color32 = Color32::from_rgb(138, 150, 168);
 const ACCENT_CRIMSON: Color32 = Color32::from_rgb(220, 38, 56);
 const TOGGLE_OFF_BG: Color32 = Color32::from_rgb(46, 55, 69);
@@ -57,12 +54,6 @@ enum FrameDragMode {
     ResizeSe,
 }
 
-#[derive(Debug, Clone)]
-enum PendingCapture {
-    AutoDetect,
-    LearnFingerprint(MapId),
-}
-
 pub struct HMapApp {
     base_dir: PathBuf,
     config: AppConfig,
@@ -81,10 +72,7 @@ pub struct HMapApp {
     recording_hotkey: Option<HotkeyAction>,
     recording_wait_release: bool,
 
-    // Auto-detection & fingerprint learning
-    pending_detect_at: Option<Instant>,
-    last_detect_at: Option<Instant>,
-    pending_clean_capture: Option<(u8, PendingCapture)>,
+    // Status & notifications
     detection_badge: String,
     toast_message: Option<(String, Instant)>,
 
@@ -95,6 +83,7 @@ pub struct HMapApp {
     place_kind: MarkerKind,
     selected_marker_idx: Option<usize>,
     dragging_marker_idx: Option<usize>,
+    dragging_marker_pushed_undo: bool,
     frame_drag: Option<(FrameDragMode, Pos2, Rect)>,
     undo_stack: Vec<(MapId, Vec<Marker>)>,
     dirty_config: bool,
@@ -136,9 +125,6 @@ impl HMapApp {
             passthrough_reassert_frames: 0,
             recording_hotkey: None,
             recording_wait_release: false,
-            pending_detect_at: None,
-            last_detect_at: None,
-            pending_clean_capture: None,
             detection_badge: "Hunt 2.10".to_string(),
             toast_message: None,
             panel_tab: PanelTab::Points,
@@ -147,6 +133,7 @@ impl HMapApp {
             place_kind: MarkerKind::ChristmasBox,
             selected_marker_idx: None,
             dragging_marker_idx: None,
+            dragging_marker_pushed_undo: false,
             frame_drag: None,
             undo_stack: Vec::new(),
             dirty_config: false,
@@ -394,66 +381,6 @@ impl HMapApp {
         }
     }
 
-    fn capture_map_region_pixels(
-        &self,
-        ctx: &egui::Context,
-    ) -> Option<crate::detector::CapturedFrame> {
-        let screen_pts = ctx.screen_rect().size();
-        let ppp = ctx.pixels_per_point();
-        let rect_pts = self.config.map_rect.to_screen_rect(screen_pts);
-        let x = (rect_pts.min.x * ppp).round() as i32;
-        let y = (rect_pts.min.y * ppp).round() as i32;
-        let w = (rect_pts.width() * ppp).round() as i32;
-        let h = (rect_pts.height() * ppp).round() as i32;
-        platform::capture_screen_region(x, y, w, h)
-    }
-
-    fn execute_capture_action(&mut self, ctx: &egui::Context, action: PendingCapture) {
-        let Some(frame) = self.capture_map_region_pixels(ctx) else {
-            if matches!(action, PendingCapture::LearnFingerprint(_)) {
-                self.set_toast("未能捕获屏幕区域（仅 Windows 原生运行时支持 GDI 截屏）");
-            }
-            return;
-        };
-
-        let Some(sample) = compute_fingerprint(
-            &frame,
-            DEFAULT_GRID_SIZE,
-            format!("实时采样 {}x{}", frame.width, frame.height),
-        ) else {
-            return;
-        };
-
-        match action {
-            PendingCapture::AutoDetect => {
-                self.last_detect_at = Some(Instant::now());
-                if let Some(res) =
-                    identify_map(&sample, &self.maps, self.config.auto_detect.min_confidence)
-                {
-                    let pct = (res.confidence * 100.0).round() as i32;
-                    let badge = format!("自动识别 ({pct}%)");
-                    self.switch_map(res.map_id, &badge);
-                }
-            }
-            PendingCapture::LearnFingerprint(map_id) => {
-                if let Some(map) = self.maps.get_mut(&map_id) {
-                    map.fingerprints.push(sample);
-                    if map.fingerprints.len() > 6 {
-                        map.fingerprints.remove(0);
-                    }
-                    let count = map.fingerprints.len();
-                    self.dirty_maps.insert(map_id, true);
-                    let _ = storage::save_map(&self.base_dir, map);
-                    self.dirty_maps.insert(map_id, false);
-                    self.set_toast(format!(
-                        "已保存 [{}] 地图指纹（共 {count} 份样本）",
-                        map_id.name_zh()
-                    ));
-                }
-            }
-        }
-    }
-
     fn ensure_bg_texture(&mut self, ctx: &egui::Context, map_id: MapId) -> Option<TextureHandle> {
         if let Some(entry) = self.bg_textures.get(&map_id) {
             return entry.clone();
@@ -466,10 +393,6 @@ impl HMapApp {
         .and_then(|path| load_texture_from_path(ctx, &path, map_id.slug()).ok());
         self.bg_textures.insert(map_id, handle.clone());
         handle
-    }
-
-    fn has_any_fingerprints(&self) -> bool {
-        self.maps.values().any(|m| !m.fingerprints.is_empty())
     }
 
     fn nearest_compound_name(&self, nx: f32, ny: f32) -> Option<String> {
@@ -491,7 +414,12 @@ impl HMapApp {
             })
     }
 
-    fn draw_map_canvas(&mut self, ctx: &egui::Context, screen_rect: Rect) {
+    fn draw_map_canvas(
+        &mut self,
+        ctx: &egui::Context,
+        screen_rect: Rect,
+        canvas_resp: Option<&Response>,
+    ) {
         let screen_size = screen_rect.size();
         let map_screen_rect = self.config.map_rect.to_screen_rect(screen_size);
         let active_id = self.config.active_map;
@@ -506,6 +434,16 @@ impl HMapApp {
             Order::Background,
             egui::Id::new("hmap_canvas_layer"),
         ));
+
+        // Imperceptible 1/255 alpha hit-catcher while the control panel is open so OS compositors
+        // always deliver pointer events across the full screen (including outside the map box).
+        if self.panel_open {
+            painter.rect_filled(
+                screen_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 1),
+            );
+        }
 
         if let Some(tex) = bg_tex {
             let tint = Color32::from_rgba_unmultiplied(
@@ -583,7 +521,12 @@ impl HMapApp {
         let opacity = self.config.opacity;
         let show_labels = self.config.filters.show_labels;
         let selected_idx = self.selected_marker_idx;
-        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        let canvas_hovered = canvas_resp.map(|r| r.hovered()).unwrap_or(false);
+        let pointer_pos = if canvas_hovered {
+            ctx.input(|i| i.pointer.hover_pos())
+        } else {
+            None
+        };
 
         if let Some(map) = self.maps.get(&active_id) {
             for (idx, marker) in map.markers.iter().enumerate() {
@@ -597,7 +540,7 @@ impl HMapApp {
                 let is_selected = self.panel_open && selected_idx == Some(idx);
                 let is_hovered = self.panel_open
                     && pointer_pos
-                        .map(|p| p.distance(pos) <= (8.5 * dot_scale).max(10.0))
+                        .map(|p| p.distance(pos) <= (10.0 * dot_scale).clamp(12.0, 24.0))
                         .unwrap_or(false);
                 draw_marker(
                     &painter,
@@ -617,7 +560,7 @@ impl HMapApp {
         }
 
         if self.panel_open {
-            self.draw_canvas_interactions(ctx, &painter, screen_size, map_screen_rect);
+            self.draw_canvas_interactions(ctx, &painter, screen_size, map_screen_rect, canvas_resp);
         }
     }
 
@@ -643,14 +586,13 @@ impl HMapApp {
         };
 
         let text = format!(
-            "HMap 2.10 | [{}] {} ({}) · {} · 点位 {}  |  {} 面板 · {} 采样 · {} 锁定",
+            "HMap 2.10 | [{}] {} ({}) · {} · 点位 {}  |  {} 面板 · {} 锁定",
             hk.map_key(active_id).display_name(),
             active_id.name_zh(),
             active_id.name_en(),
             mode_str,
             visible_markers,
             hk.toggle_control_panel.display_name(),
-            hk.capture_fingerprint.display_name(),
             hk.lock_overlay.display_name(),
         );
 
@@ -678,7 +620,7 @@ impl HMapApp {
         let legend_y = (map_rect.max.y + 14.0).min(painter.clip_rect().max.y - 12.0);
         let mut cursor_x = map_rect.min.x + 4.0;
         let max_x = map_rect.max.x;
-        for kind in MarkerKind::ALL {
+        for kind in MarkerKind::DISPLAYED {
             if !self.config.filters.is_visible(kind) {
                 continue;
             }
@@ -718,6 +660,7 @@ impl HMapApp {
         painter: &egui::Painter,
         screen_size: Vec2,
         map_rect: Rect,
+        canvas_resp: Option<&Response>,
     ) {
         let border_color = if self.panel_tab == PanelTab::Calibration {
             ACCENT_CRIMSON
@@ -738,20 +681,10 @@ impl HMapApp {
             (FrameDragMode::ResizeSe, map_rect.right_bottom()),
         ];
 
-        for &(_, cpos) in &corners {
-            let hrect = Rect::from_center_size(cpos, Vec2::splat(11.0));
-            painter.rect_filled(hrect, CornerRadius::same(2), border_color);
-            painter.rect_stroke(
-                hrect,
-                CornerRadius::same(2),
-                Stroke::new(1.0_f32, Color32::WHITE),
-                StrokeKind::Inside,
-            );
-        }
-
-        if ctx.is_pointer_over_area() || self.recording_hotkey.is_some() {
-            return;
-        }
+        let canvas_hovered = canvas_resp.map(|r| r.hovered()).unwrap_or(false);
+        let canvas_down_on = canvas_resp
+            .map(|r| r.is_pointer_button_down_on())
+            .unwrap_or(false);
 
         let (
             pointer_pos,
@@ -762,7 +695,10 @@ impl HMapApp {
             shift_down,
         ) = ctx.input(|i| {
             (
-                i.pointer.hover_pos(),
+                i.pointer
+                    .interact_pos()
+                    .or_else(|| i.pointer.latest_pos())
+                    .or_else(|| i.pointer.hover_pos()),
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
                 i.pointer.primary_released(),
@@ -771,44 +707,75 @@ impl HMapApp {
             )
         });
 
-        let Some(pos) = pointer_pos else {
-            if primary_released {
+        let corner_hit_radius = 18.0_f32;
+        let hovered_corner = if canvas_hovered {
+            pointer_pos.and_then(|pos| {
+                corners
+                    .iter()
+                    .find(|&&(_, cpos)| pos.distance(cpos) <= corner_hit_radius)
+                    .map(|&(mode, _)| mode)
+            })
+        } else {
+            None
+        };
+
+        for &(mode, cpos) in &corners {
+            let active_corner =
+                hovered_corner == Some(mode) || matches!(self.frame_drag, Some((m, _, _)) if m == mode);
+            let handle_size = if active_corner { 16.0 } else { 13.0 };
+            let hrect = Rect::from_center_size(cpos, Vec2::splat(handle_size));
+            let fill = if active_corner {
+                brighten(ACCENT_CRIMSON, 32)
+            } else {
+                border_color
+            };
+            painter.rect_filled(hrect, CornerRadius::same(2), fill);
+            painter.rect_stroke(
+                hrect,
+                CornerRadius::same(2),
+                Stroke::new(1.5_f32, Color32::WHITE),
+                StrokeKind::Inside,
+            );
+        }
+
+        if self.recording_hotkey.is_some() {
+            self.frame_drag = None;
+            self.dragging_marker_idx = None;
+            self.dragging_marker_pushed_undo = false;
+            return;
+        }
+
+        // Release any active drag cleanly if mouse button is up
+        if !primary_down || primary_released {
+            if !primary_down {
                 self.frame_drag = None;
                 self.dragging_marker_idx = None;
+                self.dragging_marker_pushed_undo = false;
             }
+        }
+
+        let Some(pos) = pointer_pos else {
             return;
         };
 
-        // 1. Continue active frame drag/resize
+        // 1. Continue active map-frame move/resize (even if cursor crosses over the floating panel)
         if let Some((mode, start_pos, start_rect)) = self.frame_drag {
             if primary_down {
-                let delta = pos - start_pos;
-                let mut r = start_rect;
-                match mode {
-                    FrameDragMode::Move => r = start_rect.translate(delta),
-                    FrameDragMode::ResizeNw => {
-                        r.min.x = (start_rect.min.x + delta.x).min(start_rect.max.x - 100.0);
-                        r.min.y = (start_rect.min.y + delta.y).min(start_rect.max.y - 100.0);
-                    }
-                    FrameDragMode::ResizeNe => {
-                        r.max.x = (start_rect.max.x + delta.x).max(start_rect.min.x + 100.0);
-                        r.min.y = (start_rect.min.y + delta.y).min(start_rect.max.y - 100.0);
-                    }
-                    FrameDragMode::ResizeSw => {
-                        r.min.x = (start_rect.min.x + delta.x).min(start_rect.max.x - 100.0);
-                        r.max.y = (start_rect.max.y + delta.y).max(start_rect.min.y + 100.0);
-                    }
-                    FrameDragMode::ResizeSe => {
-                        r.max.x = (start_rect.max.x + delta.x).max(start_rect.min.x + 100.0);
-                        r.max.y = (start_rect.max.y + delta.y).max(start_rect.min.y + 100.0);
-                    }
-                }
-                let mut new_mr = MapRect::from_screen_rect(r, screen_size);
-                if self.config.lock_square && mode != FrameDragMode::Move {
-                    new_mr.enforce_square(screen_size);
-                }
-                self.config.map_rect = new_mr;
+                let new_rect = resize_or_move_map_rect(
+                    mode,
+                    start_pos,
+                    start_rect,
+                    pos,
+                    screen_size,
+                    self.config.lock_square,
+                );
+                self.config.map_rect = MapRect::from_screen_rect(new_rect, screen_size);
                 self.dirty_config = true;
+                ctx.set_cursor_icon(match mode {
+                    FrameDragMode::Move => CursorIcon::Grabbing,
+                    FrameDragMode::ResizeNw | FrameDragMode::ResizeSe => CursorIcon::ResizeNwSe,
+                    FrameDragMode::ResizeNe | FrameDragMode::ResizeSw => CursorIcon::ResizeNeSw,
+                });
             } else {
                 self.frame_drag = None;
             }
@@ -820,31 +787,85 @@ impl HMapApp {
             if primary_down {
                 let (nx, ny) = self.config.map_rect.screen_to_norm(pos, screen_size);
                 let active_id = self.config.active_map;
-                if let Some(map) = self.maps.get_mut(&active_id) {
-                    if let Some(m) = map.markers.get_mut(drag_idx) {
-                        m.x = nx;
-                        m.y = ny;
-                        self.dirty_maps.insert(active_id, true);
+                let moved = self
+                    .maps
+                    .get(&active_id)
+                    .and_then(|m| m.markers.get(drag_idx))
+                    .map(|mk| (mk.x - nx).abs() > 1e-4 || (mk.y - ny).abs() > 1e-4)
+                    .unwrap_or(false);
+                if moved {
+                    if !self.dragging_marker_pushed_undo {
+                        self.push_undo();
+                        self.dragging_marker_pushed_undo = true;
+                    }
+                    if let Some(map) = self.maps.get_mut(&active_id) {
+                        if let Some(m) = map.markers.get_mut(drag_idx) {
+                            m.x = nx;
+                            m.y = ny;
+                            self.dirty_maps.insert(active_id, true);
+                        }
                     }
                 }
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
             } else {
                 self.dragging_marker_idx = None;
+                self.dragging_marker_pushed_undo = false;
             }
             return;
         }
 
-        // 3. Corner handle drag
-        if primary_pressed {
-            for &(mode, cpos) in &corners {
-                if pos.distance(cpos) <= 12.0 {
-                    self.frame_drag = Some((mode, pos, map_rect));
-                    return;
-                }
+        // Ignore new canvas interactions whenever the pointer is over the floating control panel or popups
+        if !canvas_hovered && !canvas_down_on {
+            return;
+        }
+
+        let placing_mode =
+            (self.panel_tab == PanelTab::Editor && self.editor_tool == EditorTool::PlaceMarker)
+                || shift_down;
+        let expanded_frame = map_rect.expand(6.0);
+        let inner_frame = map_rect.shrink(12.0);
+        let on_frame_border = expanded_frame.contains(pos) && !inner_frame.contains(pos);
+
+        // Hover cursor & live placement preview dot
+        if let Some(cmode) = hovered_corner {
+            ctx.set_cursor_icon(match cmode {
+                FrameDragMode::ResizeNw | FrameDragMode::ResizeSe => CursorIcon::ResizeNwSe,
+                FrameDragMode::ResizeNe | FrameDragMode::ResizeSw => CursorIcon::ResizeNeSw,
+                FrameDragMode::Move => CursorIcon::Grab,
+            });
+        } else if placing_mode && map_rect.contains(pos) {
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
+            let rgb = self.config.colors.rgb(self.place_kind);
+            let preview_r = (5.0 * self.config.dot_scale).clamp(4.0, 12.0);
+            painter.circle_filled(
+                pos,
+                preview_r,
+                Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 170),
+            );
+            painter.circle_stroke(pos, preview_r + 2.0, Stroke::new(1.2_f32, Color32::WHITE));
+        } else if self.panel_tab == PanelTab::Calibration && expanded_frame.contains(pos) {
+            ctx.set_cursor_icon(CursorIcon::Grab);
+        } else if self.hit_test_marker(pos, screen_size).is_some() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        } else if on_frame_border {
+            ctx.set_cursor_icon(CursorIcon::Grab);
+        }
+
+        // 3. Corner handle drag start (works in every tab)
+        let canvas_primary_pressed = primary_pressed && (canvas_down_on || canvas_hovered);
+        if canvas_primary_pressed {
+            if let Some(mode) = hovered_corner {
+                self.frame_drag = Some((mode, pos, map_rect));
+                return;
             }
         }
 
         // 4. Right-click a marker to delete (in Editor tab)
-        if secondary_pressed && map_rect.contains(pos) && self.panel_tab == PanelTab::Editor {
+        if secondary_pressed
+            && canvas_hovered
+            && map_rect.contains(pos)
+            && self.panel_tab == PanelTab::Editor
+        {
             if let Some(hit_idx) = self.hit_test_marker(pos, screen_size) {
                 self.push_undo();
                 let active_id = self.config.active_map;
@@ -858,22 +879,24 @@ impl HMapApp {
             return;
         }
 
-        // 5. Left-click inside map frame
-        if primary_pressed && map_rect.contains(pos) {
+        // 5. Left-click inside or on the border of the map frame
+        if canvas_primary_pressed && expanded_frame.contains(pos) {
             if self.panel_tab == PanelTab::Calibration && !shift_down {
                 self.frame_drag = Some((FrameDragMode::Move, pos, map_rect));
                 return;
             }
 
-            let placing =
-                (self.panel_tab == PanelTab::Editor && self.editor_tool == EditorTool::PlaceMarker)
-                    || shift_down;
-            if placing {
+            if placing_mode && map_rect.contains(pos) {
                 let (nx, ny) = self.config.map_rect.screen_to_norm(pos, screen_size);
                 let compound = self.nearest_compound_name(nx, ny);
                 self.push_undo();
                 let active_id = self.config.active_map;
                 let kind = self.place_kind;
+                // Ensure the newly placed marker's category is visible immediately
+                if !self.config.filters.is_visible(kind) {
+                    self.config.filters.set_visible(kind, true);
+                    self.dirty_config = true;
+                }
                 if let Some(map) = self.maps.get_mut(&active_id) {
                     let id = storage::next_marker_id(map, kind);
                     let label = match &compound {
@@ -889,36 +912,34 @@ impl HMapApp {
                         kind,
                         x: nx,
                         y: ny,
-                        label,
+                        label: label.clone(),
                         compound,
                         note: None,
                         priority: false,
                     });
                     self.selected_marker_idx = Some(map.markers.len() - 1);
                     self.dirty_maps.insert(active_id, true);
+                    self.set_toast(format!("已新增点位: {label}（Ctrl+Z 可撤销）"));
                 }
                 return;
             }
 
             if let Some(hit_idx) = self.hit_test_marker(pos, screen_size) {
-                self.push_undo();
                 self.selected_marker_idx = Some(hit_idx);
                 self.dragging_marker_idx = Some(hit_idx);
+                self.dragging_marker_pushed_undo = false;
                 self.panel_tab = PanelTab::Editor;
+            } else if on_frame_border {
+                self.frame_drag = Some((FrameDragMode::Move, pos, map_rect));
             } else {
-                let inner = map_rect.shrink(14.0);
-                if !inner.contains(pos) {
-                    self.frame_drag = Some((FrameDragMode::Move, pos, map_rect));
-                } else {
-                    self.selected_marker_idx = None;
-                }
+                self.selected_marker_idx = None;
             }
         }
     }
 
     fn hit_test_marker(&self, pos: Pos2, screen_size: Vec2) -> Option<usize> {
         let map = self.active_map_data()?;
-        let hit_radius = (9.5 * self.config.dot_scale).clamp(10.0, 22.0);
+        let hit_radius = (10.0 * self.config.dot_scale).clamp(12.0, 24.0);
         let mut best: Option<(usize, f32)> = None;
         for (idx, m) in map.markers.iter().enumerate() {
             if !self.config.filters.is_visible(m.kind) {
@@ -961,7 +982,7 @@ impl HMapApp {
                         let btn = egui::Button::new(
                             RichText::new(format!("[{}] {}", key_name, map_id.name_zh()))
                                 .size(12.0)
-                                .color(if selected { Color32::WHITE } else { TEXT_PRIMARY }),
+                                .color(if selected { TEXT_PRIMARY } else { TEXT_MUTED }),
                         )
                         .fill(if selected { ACCENT_CRIMSON } else { BG_CARD_ALT })
                         .stroke(Stroke::new(
@@ -996,7 +1017,7 @@ impl HMapApp {
                                 let btn = egui::Button::new(
                                     RichText::new(title)
                                         .size(12.5)
-                                        .color(if active { Color32::WHITE } else { TEXT_MUTED }),
+                                        .color(if active { TEXT_PRIMARY } else { TEXT_MUTED }),
                                 )
                                 .fill(if active {
                                     BG_CARD_ALT
@@ -1046,9 +1067,10 @@ impl HMapApp {
                 ui.horizontal_wrapped(|ui| {
                     let save_text = if has_unsaved { "保存修改 *" } else { "保存配置" };
                     let save_btn = egui::Button::new(
-                        RichText::new(save_text).color(Color32::WHITE),
+                        RichText::new(save_text).color(TEXT_PRIMARY),
                     )
                     .fill(if has_unsaved { ACCENT_CRIMSON } else { BG_CARD_ALT })
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(6));
                     if ui.add(save_btn).clicked() {
                         self.save_all();
@@ -1056,8 +1078,9 @@ impl HMapApp {
 
                     if ui
                         .add(
-                            egui::Button::new("重载")
+                            egui::Button::new(RichText::new("重载").color(TEXT_PRIMARY))
                                 .fill(BG_CARD_ALT)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                                 .corner_radius(CornerRadius::same(6)),
                         )
                         .clicked()
@@ -1067,9 +1090,13 @@ impl HMapApp {
 
                     if ui
                         .add(
-                            egui::Button::new(format!("进入游戏穿透 ({panel_key})"))
-                                .fill(BG_CARD_ALT)
-                                .corner_radius(CornerRadius::same(6)),
+                            egui::Button::new(
+                                RichText::new(format!("进入游戏穿透 ({panel_key})"))
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .fill(BG_CARD_ALT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(6)),
                         )
                         .clicked()
                     {
@@ -1082,9 +1109,12 @@ impl HMapApp {
 
                     if ui
                         .add(
-                            egui::Button::new(format!("退出 ({exit_key})"))
-                                .fill(BG_CARD_ALT)
-                                .corner_radius(CornerRadius::same(6)),
+                            egui::Button::new(
+                                RichText::new(format!("退出 ({exit_key})")).color(TEXT_PRIMARY),
+                            )
+                            .fill(BG_CARD_ALT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(6)),
                         )
                         .clicked()
                     {
@@ -1099,10 +1129,9 @@ impl HMapApp {
     }
 
     fn ui_tab_points(&mut self, ui: &mut Ui) {
-        // Unified dot size row matching the reference screenshot:
-        // 点位大小  [ - ]  [ 1.35 ]  [ + ]  全局缩放
+        // Unified dot size row: 点位大小  [ - ]  [ 1.00 ]  [ + ]  全局缩放
         ui.horizontal(|ui| {
-            ui.label(RichText::new("点位大小").color(TEXT_MUTED).size(13.0));
+            ui.label(RichText::new("点位大小").color(TEXT_PRIMARY).size(13.0));
             ui.add_space(4.0);
 
             let minus_btn = egui::Button::new(RichText::new("－").size(14.0).color(TEXT_PRIMARY))
@@ -1145,7 +1174,7 @@ impl HMapApp {
             }
 
             ui.add_space(4.0);
-            ui.label(RichText::new("全局缩放").color(TEXT_MUTED).size(12.0));
+            ui.label(RichText::new("全局缩放").color(TEXT_PRIMARY).size(12.0));
         });
 
         ui.add_space(8.0);
@@ -1158,13 +1187,15 @@ impl HMapApp {
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 let show_key = self.config.hotkeys.show_overlay.display_name();
+                let is_hold = self.config.trigger_mode == TriggerMode::HoldTab;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("触发方式").color(TEXT_MUTED).size(12.0));
+                    ui.label(RichText::new("触发方式").color(TEXT_PRIMARY).size(12.0));
                     if ui
                         .radio_value(
                             &mut self.config.trigger_mode,
                             TriggerMode::HoldTab,
-                            format!("长按 {show_key}"),
+                            RichText::new(format!("长按 {show_key}"))
+                                .color(if is_hold { TEXT_PRIMARY } else { TEXT_MUTED }),
                         )
                         .changed()
                     {
@@ -1174,7 +1205,8 @@ impl HMapApp {
                         .radio_value(
                             &mut self.config.trigger_mode,
                             TriggerMode::ToggleTab,
-                            format!("点按 {show_key}"),
+                            RichText::new(format!("点按 {show_key}"))
+                                .color(if !is_hold { TEXT_PRIMARY } else { TEXT_MUTED }),
                         )
                         .changed()
                     {
@@ -1182,7 +1214,7 @@ impl HMapApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("透明度   ").color(TEXT_MUTED).size(12.0));
+                    ui.label(RichText::new("透明度   ").color(TEXT_PRIMARY).size(12.0));
                     if ui
                         .add(
                             egui::Slider::new(&mut self.config.opacity, 0.25..=1.0)
@@ -1194,20 +1226,35 @@ impl HMapApp {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    let comp_on = self.config.filters.show_compounds;
                     if ui
-                        .checkbox(&mut self.config.filters.show_compounds, "据点名称")
+                        .checkbox(
+                            &mut self.config.filters.show_compounds,
+                            RichText::new("据点名称")
+                                .color(if comp_on { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        )
                         .changed()
                     {
                         self.dirty_config = true;
                     }
+                    let lbl_on = self.config.filters.show_labels;
                     if ui
-                        .checkbox(&mut self.config.filters.show_labels, "点位文字")
+                        .checkbox(
+                            &mut self.config.filters.show_labels,
+                            RichText::new("点位文字")
+                                .color(if lbl_on { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        )
                         .changed()
                     {
                         self.dirty_config = true;
                     }
+                    let hud_on = self.config.filters.show_hud_badge;
                     if ui
-                        .checkbox(&mut self.config.filters.show_hud_badge, "顶部状态栏")
+                        .checkbox(
+                            &mut self.config.filters.show_hud_badge,
+                            RichText::new("顶部状态栏")
+                                .color(if hud_on { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        )
                         .changed()
                     {
                         self.dirty_config = true;
@@ -1217,82 +1264,54 @@ impl HMapApp {
 
         ui.add_space(10.0);
 
-        // Category section header (matching screenshot: "点位类别" ... "12 类")
+        // Clean category section header without "12 类"
         ui.horizontal(|ui| {
             ui.label(RichText::new("点位类别").color(TEXT_PRIMARY).strong().size(13.5));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{} 类", MarkerKind::ALL.len() + 1))
-                        .color(TEXT_MUTED)
-                        .size(12.0),
-                );
-                if ui.small_button("全关").clicked() {
-                    for kind in MarkerKind::ALL {
+                let off_btn = egui::Button::new(
+                    RichText::new("全关").size(11.5).color(TEXT_PRIMARY),
+                )
+                .fill(BG_CARD_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(5));
+                if ui.add(off_btn).clicked() {
+                    for kind in MarkerKind::DISPLAYED {
                         self.config.filters.set_visible(kind, false);
                     }
                     self.dirty_config = true;
                 }
-                if ui.small_button("重置RGB").clicked() {
+
+                let reset_btn = egui::Button::new(
+                    RichText::new("重置颜色").size(11.5).color(TEXT_PRIMARY),
+                )
+                .fill(BG_CARD_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(5));
+                if ui.add(reset_btn).clicked() {
                     self.config.colors = MarkerColorConfig::default();
                     self.dirty_config = true;
-                    self.set_toast("已恢复全部点位默认 RGB 颜色");
+                    self.set_toast("已恢复全部点位默认颜色");
                 }
             });
         });
 
         ui.add_space(5.0);
 
-        // Count markers per kind on active map
-        let mut counts: HashMap<MarkerKind, usize> = HashMap::new();
-        if let Some(map) = self.active_map_data() {
-            for m in &map.markers {
-                *counts.entry(m.kind).or_insert(0) += 1;
-            }
-        }
-
-        // Unified dark rounded card with capsule slider switches + clickable RGB color dots
+        // Unified dark rounded card with ONLY the 6 kept POI categories:
+        // 军械库、猎塔、瞭望塔、工作台、收银机、圣诞箱
         egui::Frame::NONE
             .fill(BG_CARD)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                // Row 0: Convenience master switch for XP envelope spots (猎塔/瞭望塔/军械库)
-                let mut xp_on = self.config.filters.is_xp_group_enabled();
-                let xp_count = counts.get(&MarkerKind::Armory).copied().unwrap_or(0)
-                    + counts.get(&MarkerKind::HuntingTower).copied().unwrap_or(0)
-                    + counts.get(&MarkerKind::Watchtower).copied().unwrap_or(0);
-                ui.horizontal(|ui| {
-                    if toggle_switch(ui, &mut xp_on).changed() {
-                        self.config.filters.set_xp_group(xp_on);
-                        self.dirty_config = true;
+                for (row_idx, kind) in MarkerKind::DISPLAYED.into_iter().enumerate() {
+                    if row_idx > 0 {
+                        draw_row_divider(ui);
                     }
-                    ui.add_space(4.0);
-                    let (swatch_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                    draw_ui_swatch_dot(ui.painter(), swatch_rect.center(), [250, 208, 72], 7.0);
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("可刷经验点（猎塔/瞭望塔/军械库）")
-                            .color(if xp_on { TEXT_PRIMARY } else { TEXT_MUTED })
-                            .size(13.0),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{xp_count}"))
-                                .color(TEXT_MUTED)
-                                .size(11.5),
-                        );
-                    });
-                });
-
-                // Rows 1..11: Each real MarkerKind with toggle slider + solid RGB dot + inline RGB editor
-                for kind in MarkerKind::ALL {
-                    draw_row_divider(ui);
 
                     let mut on = self.config.filters.is_visible(kind);
                     let rgb = self.config.colors.rgb(kind);
-                    let count = counts.get(&kind).copied().unwrap_or(0);
                     let is_expanded = self.expanded_color_kind == Some(kind);
 
                     ui.horizontal(|ui| {
@@ -1302,12 +1321,12 @@ impl HMapApp {
                         }
                         ui.add_space(4.0);
 
-                        // Clickable solid color dot to expand/collapse RGB sliders
+                        // Clickable solid color dot to expand/collapse inline RGB sliders
                         let (swatch_rect, swatch_resp) =
-                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                        draw_ui_swatch_dot(ui.painter(), swatch_rect.center(), rgb, 7.2);
+                            ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                        draw_ui_swatch_dot(ui.painter(), swatch_rect.center(), rgb, 7.5);
                         if swatch_resp
-                            .on_hover_text("点击调节该类别的 RGB 颜色")
+                            .on_hover_text("点击圆点调节 RGB 颜色")
                             .clicked()
                         {
                             self.expanded_color_kind = if is_expanded { None } else { Some(kind) };
@@ -1319,37 +1338,9 @@ impl HMapApp {
                                 .color(if on { TEXT_PRIMARY } else { TEXT_MUTED })
                                 .size(13.0),
                         );
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let rgb_btn = egui::Button::new(
-                                RichText::new(if is_expanded { "收起" } else { "RGB" })
-                                    .size(11.0)
-                                    .color(if is_expanded {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_MUTED
-                                    }),
-                            )
-                            .fill(if is_expanded {
-                                ACCENT_CRIMSON
-                            } else {
-                                BG_CARD_ALT
-                            })
-                            .corner_radius(CornerRadius::same(4))
-                            .min_size(Vec2::new(38.0, 20.0));
-                            if ui.add(rgb_btn).clicked() {
-                                self.expanded_color_kind =
-                                    if is_expanded { None } else { Some(kind) };
-                            }
-                            ui.label(
-                                RichText::new(format!("{count}"))
-                                    .color(TEXT_MUTED)
-                                    .size(11.5),
-                            );
-                        });
                     });
 
-                    // Inline RGB color picker drawer when expanded
+                    // Inline RGB color picker drawer when clicking the color dot
                     if self.expanded_color_kind == Some(kind) {
                         ui.add_space(4.0);
                         egui::Frame::NONE
@@ -1365,31 +1356,19 @@ impl HMapApp {
                                 let mut changed = false;
 
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("R")
-                                            .color(Color32::from_rgb(248, 113, 113))
-                                            .strong(),
-                                    );
+                                    ui.label(RichText::new("R").color(TEXT_PRIMARY).strong());
                                     changed |= ui
                                         .add(egui::Slider::new(&mut r, 0..=255).integer())
                                         .changed();
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("G")
-                                            .color(Color32::from_rgb(74, 222, 128))
-                                            .strong(),
-                                    );
+                                    ui.label(RichText::new("G").color(TEXT_PRIMARY).strong());
                                     changed |= ui
                                         .add(egui::Slider::new(&mut g, 0..=255).integer())
                                         .changed();
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("B")
-                                            .color(Color32::from_rgb(96, 165, 250))
-                                            .strong(),
-                                    );
+                                    ui.label(RichText::new("B").color(TEXT_PRIMARY).strong());
                                     changed |= ui
                                         .add(egui::Slider::new(&mut b, 0..=255).integer())
                                         .changed();
@@ -1406,12 +1385,20 @@ impl HMapApp {
                                             "#{:02X}{:02X}{:02X}  ({}, {}, {})",
                                             r, g, b, r, g, b
                                         ))
-                                        .color(TEXT_MUTED)
+                                        .color(TEXT_PRIMARY)
                                         .monospace()
                                         .size(11.5),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.small_button("恢复默认色").clicked() {
+                                        let btn = egui::Button::new(
+                                            RichText::new("恢复默认色")
+                                                .size(11.0)
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .fill(BG_CARD)
+                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                        .corner_radius(CornerRadius::same(4));
+                                        if ui.add(btn).clicked() {
                                             *self.config.colors.rgb_mut(kind) = kind.default_rgb();
                                             self.dirty_config = true;
                                         }
@@ -1427,7 +1414,13 @@ impl HMapApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("自定义快捷键").color(TEXT_PRIMARY).strong().size(13.5));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("恢复默认快捷键").clicked() {
+                let reset_btn = egui::Button::new(
+                    RichText::new("恢复默认快捷键").size(11.5).color(TEXT_PRIMARY),
+                )
+                .fill(BG_CARD_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(5));
+                if ui.add(reset_btn).clicked() {
                     self.config.hotkeys = HotkeyConfig::default();
                     self.recording_hotkey = None;
                     self.dirty_config = true;
@@ -1436,97 +1429,127 @@ impl HMapApp {
             });
         });
         ui.label(
-            RichText::new("点击右侧按键按钮即可直接按键录制（支持键盘及鼠标侧键），按 Esc 取消录制。")
-                .color(TEXT_MUTED)
+            RichText::new("点击右侧按键按钮即可直接按键录制（支持键盘、小键盘及鼠标侧键），按 Esc 取消录制。")
+                .color(TEXT_PRIMARY)
                 .size(11.5),
         );
         ui.add_space(6.0);
 
+        ui.label(RichText::new("点位开关快捷键").color(TEXT_PRIMARY).strong().size(12.5));
+        ui.add_space(4.0);
         egui::Frame::NONE
             .fill(BG_CARD)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                for (i, action) in HotkeyAction::ALL.into_iter().enumerate() {
+                for (i, action) in HotkeyAction::POINT_TOGGLES.into_iter().enumerate() {
                     if i > 0 {
                         draw_row_divider(ui);
                     }
-                    let current = self.config.hotkeys.get(action);
-                    let is_recording = self.recording_hotkey == Some(action);
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(action.label_zh())
-                                .color(TEXT_PRIMARY)
-                                .size(12.5),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            // Backup dropdown picker
-                            egui::ComboBox::from_id_salt(("hk_combo", i))
-                                .width(22.0)
-                                .selected_text("")
-                                .show_ui(ui, |ui| {
-                                    for &k in KeyCode::ALL {
-                                        if ui
-                                            .selectable_label(current == k, k.display_name())
-                                            .clicked()
-                                        {
-                                            self.recording_hotkey = None;
-                                            self.assign_hotkey(action, k);
-                                        }
-                                    }
-                                });
-
-                            let btn_label = if is_recording {
-                                "请按键... (Esc)".to_string()
-                            } else {
-                                current.display_name().to_string()
-                            };
-                            let btn = egui::Button::new(
-                                RichText::new(btn_label)
-                                    .size(12.0)
-                                    .color(if is_recording {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
-                            )
-                            .fill(if is_recording {
-                                ACCENT_CRIMSON
-                            } else {
-                                BG_CARD_ALT
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if is_recording {
-                                    ACCENT_CRIMSON
-                                } else {
-                                    BORDER_SUBTLE
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(5))
-                            .min_size(Vec2::new(92.0, 24.0));
-
-                            if ui.add(btn).clicked() {
-                                if is_recording {
-                                    self.recording_hotkey = None;
-                                    self.recording_wait_release = false;
-                                } else {
-                                    self.recording_hotkey = Some(action);
-                                    self.recording_wait_release = true;
-                                }
-                            }
-                        });
-                    });
+                    self.draw_hotkey_row(ui, ("hk_poi", i), action);
                 }
             });
+
+        ui.add_space(10.0);
+        ui.label(RichText::new("基础与地图快捷键").color(TEXT_PRIMARY).strong().size(12.5));
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                for (i, action) in HotkeyAction::GENERAL.into_iter().enumerate() {
+                    if i > 0 {
+                        draw_row_divider(ui);
+                    }
+                    self.draw_hotkey_row(ui, ("hk_gen", i), action);
+                }
+            });
+    }
+
+    fn draw_hotkey_row(
+        &mut self,
+        ui: &mut Ui,
+        combo_salt: impl std::hash::Hash,
+        action: HotkeyAction,
+    ) {
+        let current = self.config.hotkeys.get(action);
+        let is_recording = self.recording_hotkey == Some(action);
+
+        ui.horizontal(|ui| {
+            if let Some(kind) = action.marker_kind() {
+                let (swatch_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                draw_ui_swatch_dot(
+                    ui.painter(),
+                    swatch_rect.center(),
+                    self.config.colors.rgb(kind),
+                    5.5,
+                );
+                ui.add_space(2.0);
+            }
+            ui.label(
+                RichText::new(action.label_zh())
+                    .color(TEXT_PRIMARY)
+                    .size(12.5),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt(combo_salt)
+                    .width(22.0)
+                    .selected_text("")
+                    .show_ui(ui, |ui| {
+                        for &k in KeyCode::ALL {
+                            let label = RichText::new(k.display_name())
+                                .color(if current == k { TEXT_PRIMARY } else { TEXT_MUTED });
+                            if ui.selectable_label(current == k, label).clicked() {
+                                self.recording_hotkey = None;
+                                self.assign_hotkey(action, k);
+                            }
+                        }
+                    });
+
+                let btn_label = if is_recording {
+                    "请按键... (Esc)".to_string()
+                } else {
+                    current.display_name().to_string()
+                };
+                let btn = egui::Button::new(
+                    RichText::new(btn_label).size(12.0).color(TEXT_PRIMARY),
+                )
+                .fill(if is_recording {
+                    ACCENT_CRIMSON
+                } else {
+                    BG_CARD_ALT
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if is_recording {
+                        ACCENT_CRIMSON
+                    } else {
+                        BORDER_SUBTLE
+                    },
+                ))
+                .corner_radius(CornerRadius::same(5))
+                .min_size(Vec2::new(92.0, 24.0));
+
+                if ui.add(btn).clicked() {
+                    if is_recording {
+                        self.recording_hotkey = None;
+                        self.recording_wait_release = false;
+                    } else {
+                        self.recording_hotkey = Some(action);
+                        self.recording_wait_release = true;
+                    }
+                }
+            });
+        });
     }
 
     fn ui_tab_calibration(&mut self, ui: &mut Ui, screen_size: Vec2) {
         ui.label(
             RichText::new("可直接拖拽屏幕上红色地图框与四个角点，将 16 个据点网格对准游戏内 Tab 地图。")
-                .color(TEXT_MUTED)
+                .color(TEXT_PRIMARY)
                 .size(11.5),
         );
         ui.add_space(6.0);
@@ -1539,22 +1562,33 @@ impl HMapApp {
             .show(ui, |ui| {
                 ui.label(RichText::new("屏幕比例预设").color(TEXT_PRIMARY).strong());
                 ui.horizontal(|ui| {
-                    if ui.button("16:9 标准").clicked() {
-                        self.config.map_rect = MapRect::preset_16_9();
-                        self.dirty_config = true;
-                    }
-                    if ui.button("16:10").clicked() {
-                        self.config.map_rect = MapRect::preset_16_10();
-                        self.dirty_config = true;
-                    }
-                    if ui.button("21:9 带鱼屏").clicked() {
-                        self.config.map_rect = MapRect::preset_21_9();
-                        self.dirty_config = true;
+                    let presets = [
+                        ("16:9 标准", MapRect::preset_16_9()),
+                        ("16:10", MapRect::preset_16_10()),
+                        ("21:9 带鱼屏", MapRect::preset_21_9()),
+                    ];
+                    for (label, preset) in presets {
+                        let btn = egui::Button::new(RichText::new(label).color(TEXT_PRIMARY))
+                            .fill(BG_CARD_ALT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(5));
+                        if ui.add(btn).clicked() {
+                            self.config.map_rect = preset;
+                            if self.config.lock_square {
+                                self.config.map_rect.enforce_square(screen_size);
+                            }
+                            self.dirty_config = true;
+                        }
                     }
                 });
 
+                let lock_on = self.config.lock_square;
                 if ui
-                    .checkbox(&mut self.config.lock_square, "锁定 1:1 正方形地图框")
+                    .checkbox(
+                        &mut self.config.lock_square,
+                        RichText::new("锁定 1:1 正方形地图框")
+                            .color(if lock_on { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    )
                     .changed()
                 {
                     if self.config.lock_square {
@@ -1565,7 +1599,7 @@ impl HMapApp {
 
                 let mut changed = false;
                 ui.horizontal(|ui| {
-                    ui.label("左偏移 X");
+                    ui.label(RichText::new("左偏移 X").color(TEXT_PRIMARY));
                     changed |= ui
                         .add(
                             egui::Slider::new(&mut self.config.map_rect.x, 0.0..=0.8)
@@ -1574,7 +1608,7 @@ impl HMapApp {
                         .changed();
                 });
                 ui.horizontal(|ui| {
-                    ui.label("上偏移 Y");
+                    ui.label(RichText::new("上偏移 Y").color(TEXT_PRIMARY));
                     changed |= ui
                         .add(
                             egui::Slider::new(&mut self.config.map_rect.y, 0.0..=0.8)
@@ -1583,16 +1617,22 @@ impl HMapApp {
                         .changed();
                 });
                 ui.horizontal(|ui| {
-                    ui.label("宽度 W  ");
-                    changed |= ui
+                    ui.label(RichText::new("宽度 W  ").color(TEXT_PRIMARY));
+                    if ui
                         .add(
                             egui::Slider::new(&mut self.config.map_rect.width, 0.15..=1.0)
                                 .fixed_decimals(4),
                         )
-                        .changed();
+                        .changed()
+                    {
+                        if self.config.lock_square {
+                            self.config.map_rect.enforce_square_from_width(screen_size);
+                        }
+                        changed = true;
+                    }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("高度 H  ");
+                    ui.label(RichText::new("高度 H  ").color(TEXT_PRIMARY));
                     if ui
                         .add(
                             egui::Slider::new(&mut self.config.map_rect.height, 0.15..=1.0)
@@ -1613,159 +1653,102 @@ impl HMapApp {
             });
 
         ui.add_space(8.0);
-
-        // Auto-detection card
         egui::Frame::NONE
             .fill(BG_CARD)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if toggle_switch(ui, &mut self.config.auto_detect.enabled).changed() {
-                        self.dirty_config = true;
-                    }
-                    ui.label(
-                        RichText::new("长按地图键自动识别当前地图")
-                            .color(TEXT_PRIMARY)
-                            .strong(),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("匹配阈值").color(TEXT_MUTED));
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut self.config.auto_detect.min_confidence,
-                                0.55..=0.95,
-                            )
-                            .fixed_decimals(2),
-                        )
-                        .changed()
-                    {
-                        self.dirty_config = true;
-                    }
-                });
-
-                let active_id = self.config.active_map;
-                let fp_count = self
-                    .maps
-                    .get(&active_id)
-                    .map(|m| m.fingerprints.len())
-                    .unwrap_or(0);
-                let cap_key = self.config.hotkeys.capture_fingerprint.display_name();
                 ui.label(
-                    RichText::new(format!(
-                        "[{}] 当前指纹样本: {} 份（已内置基准指纹，局内按 {} 可追加实时校准样本）",
-                        active_id.name_zh(),
-                        fp_count,
-                        cap_key
-                    ))
-                    .color(TEXT_MUTED)
-                    .size(11.5),
+                    RichText::new("离线参考底图预览（可选）")
+                        .color(TEXT_PRIMARY)
+                        .strong(),
                 );
-
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("立即采集屏幕指纹").clicked() {
-                        self.pending_clean_capture =
-                            Some((2, PendingCapture::LearnFingerprint(active_id)));
-                    }
-                    if ui.button("从参考底图生成指纹").clicked() {
-                        if let Some(path) = storage::find_background_image(
-                            &self.base_dir,
-                            &self.config.custom_background_dir,
-                            active_id,
-                        ) {
-                            match fingerprint_from_image_file(&path, "参考底图生成") {
-                                Ok(fp) => {
-                                    if let Some(map) = self.maps.get_mut(&active_id) {
-                                        map.fingerprints.push(fp);
-                                        self.dirty_maps.insert(active_id, true);
-                                        self.set_toast(format!(
-                                            "已从底图生成 [{}] 地图指纹",
-                                            active_id.name_zh()
-                                        ));
-                                    }
-                                }
-                                Err(err) => self.set_toast(format!("读取底图失败: {err}")),
-                            }
-                        } else {
-                            self.set_toast(format!(
-                                "未找到 data/backgrounds/{}.png（或 .jpg/.webp）",
-                                active_id.slug()
-                            ));
-                        }
-                    }
-                    if fp_count > 0 && ui.button("清空样本").clicked() {
-                        if let Some(map) = self.maps.get_mut(&active_id) {
-                            map.fingerprints.clear();
-                            self.dirty_maps.insert(active_id, true);
-                            self.set_toast("已清空当前地图的自动识别样本");
-                        }
-                    }
-                });
-            });
-
-        ui.add_space(8.0);
-        egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.label(RichText::new("离线参考底图预览（可选）").color(TEXT_PRIMARY).strong());
                 ui.label(
                     RichText::new(format!(
                         "把地图图片放入 data/backgrounds/{}.png 可离线对照微调",
                         self.config.active_map.slug()
                     ))
-                    .color(TEXT_MUTED)
+                    .color(TEXT_PRIMARY)
                     .size(11.5),
                 );
-                ui.checkbox(&mut self.show_bg_preview, "控制面板打开时显示参考底图");
+                let bg_on = self.show_bg_preview;
+                ui.checkbox(
+                    &mut self.show_bg_preview,
+                    RichText::new("控制面板打开时显示参考底图")
+                        .color(if bg_on { TEXT_PRIMARY } else { TEXT_MUTED }),
+                );
                 if self.show_bg_preview {
                     ui.horizontal(|ui| {
-                        ui.label("底图透明度");
+                        ui.label(RichText::new("底图透明度").color(TEXT_PRIMARY));
                         ui.add(egui::Slider::new(&mut self.bg_preview_opacity, 0.15..=1.0));
                     });
                 }
-                if ui.button("刷新底图缓存").clicked() {
+                let refresh_btn =
+                    egui::Button::new(RichText::new("刷新底图缓存").color(TEXT_PRIMARY))
+                        .fill(BG_CARD_ALT)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(5));
+                if ui.add(refresh_btn).clicked() {
                     self.bg_textures.clear();
                 }
             });
     }
 
     fn ui_tab_editor(&mut self, ui: &mut Ui) {
+        let is_select = self.editor_tool == EditorTool::SelectDrag;
         ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.editor_tool,
-                EditorTool::SelectDrag,
-                "选择 / 拖拽点位",
-            );
-            ui.selectable_value(
-                &mut self.editor_tool,
-                EditorTool::PlaceMarker,
-                "点击新增点位",
-            );
+            let select_btn = egui::Button::new(
+                RichText::new("选择 / 拖拽点位")
+                    .size(12.5)
+                    .color(if is_select { TEXT_PRIMARY } else { TEXT_MUTED }),
+            )
+            .fill(if is_select { ACCENT_CRIMSON } else { BG_CARD_ALT })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if is_select { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+            ))
+            .corner_radius(CornerRadius::same(6));
+            if ui.add(select_btn).clicked() {
+                self.editor_tool = EditorTool::SelectDrag;
+            }
+
+            let place_btn = egui::Button::new(
+                RichText::new("点击新增点位")
+                    .size(12.5)
+                    .color(if !is_select { TEXT_PRIMARY } else { TEXT_MUTED }),
+            )
+            .fill(if !is_select { ACCENT_CRIMSON } else { BG_CARD_ALT })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if !is_select { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+            ))
+            .corner_radius(CornerRadius::same(6));
+            if ui.add(place_btn).clicked() {
+                self.editor_tool = EditorTool::PlaceMarker;
+            }
         });
         ui.label(
             RichText::new("Shift+左键随时新增 · 右键点位删除 · Ctrl+Z 撤销")
-                .color(TEXT_MUTED)
+                .color(TEXT_PRIMARY)
                 .size(11.5),
         );
 
         ui.add_space(6.0);
         ui.label(RichText::new("新增点位类别").color(TEXT_PRIMARY).strong());
         ui.horizontal_wrapped(|ui| {
-            for kind in MarkerKind::ALL {
+            for kind in MarkerKind::DISPLAYED {
                 let selected = self.place_kind == kind;
-                let color = self.config.colors.color32(kind);
                 let btn = egui::Button::new(
-                    RichText::new(format!("● {}", kind.label_zh()))
+                    RichText::new(kind.label_zh())
                         .size(12.0)
-                        .color(if selected { Color32::WHITE } else { color }),
+                        .color(if selected { TEXT_PRIMARY } else { TEXT_MUTED }),
                 )
                 .fill(if selected { ACCENT_CRIMSON } else { BG_CARD_ALT })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if selected { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                ))
                 .corner_radius(CornerRadius::same(5));
                 if ui.add(btn).clicked() {
                     self.place_kind = kind;
@@ -1793,16 +1776,23 @@ impl HMapApp {
                                     .strong(),
                             );
                             ui.horizontal(|ui| {
-                                ui.label("类别");
+                                ui.label(RichText::new("类别").color(TEXT_PRIMARY));
                                 egui::ComboBox::from_id_salt("marker_kind_combo")
-                                    .selected_text(marker.kind.label_zh())
+                                    .selected_text(
+                                        RichText::new(marker.kind.label_zh()).color(TEXT_PRIMARY),
+                                    )
                                     .show_ui(ui, |ui| {
-                                        for kind in MarkerKind::ALL {
+                                        for kind in MarkerKind::DISPLAYED {
+                                            let is_cur = marker.kind == kind;
                                             if ui
                                                 .selectable_value(
                                                     &mut marker.kind,
                                                     kind,
-                                                    kind.label_zh(),
+                                                    RichText::new(kind.label_zh()).color(if is_cur {
+                                                        TEXT_PRIMARY
+                                                    } else {
+                                                        TEXT_MUTED
+                                                    }),
                                                 )
                                                 .changed()
                                             {
@@ -1812,14 +1802,14 @@ impl HMapApp {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("名称");
+                                ui.label(RichText::new("名称").color(TEXT_PRIMARY));
                                 if ui.text_edit_singleline(&mut marker.label).changed() {
                                     modified = true;
                                 }
                             });
                             let mut note_str = marker.note.clone().unwrap_or_default();
                             ui.horizontal(|ui| {
-                                ui.label("备注");
+                                ui.label(RichText::new("备注").color(TEXT_PRIMARY));
                                 if ui.text_edit_singleline(&mut note_str).changed() {
                                     marker.note = if note_str.trim().is_empty() {
                                         None
@@ -1830,7 +1820,7 @@ impl HMapApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("坐标");
+                                ui.label(RichText::new("坐标").color(TEXT_PRIMARY));
                                 modified |= ui
                                     .add(
                                         egui::DragValue::new(&mut marker.x)
@@ -1848,7 +1838,12 @@ impl HMapApp {
                                     )
                                     .changed();
                             });
-                            if ui.button("删除该点位").clicked() {
+                            let del_btn =
+                                egui::Button::new(RichText::new("删除该点位").color(TEXT_PRIMARY))
+                                    .fill(ACCENT_CRIMSON)
+                                    .stroke(Stroke::new(1.0_f32, ACCENT_CRIMSON))
+                                    .corner_radius(CornerRadius::same(5));
+                            if ui.add(del_btn).clicked() {
                                 delete_requested = true;
                             }
                         } else {
@@ -1873,20 +1868,31 @@ impl HMapApp {
         } else {
             ui.label(
                 RichText::new("在地图上点击任意圆点即可选中、拖拽位置或编辑属性。")
-                    .color(TEXT_MUTED)
+                    .color(TEXT_PRIMARY)
                     .size(12.0),
             );
         }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("撤销 (Ctrl+Z)"))
-                .clicked()
-            {
+            let can_undo = !self.undo_stack.is_empty();
+            let undo_btn = egui::Button::new(
+                RichText::new("撤销 (Ctrl+Z)")
+                    .color(if can_undo { TEXT_PRIMARY } else { TEXT_MUTED }),
+            )
+            .fill(BG_CARD_ALT)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(5));
+            if ui.add_enabled(can_undo, undo_btn).clicked() {
                 self.perform_undo();
             }
-            if ui.button("恢复当前地图 2.10 默认点位").clicked() {
+            let reset_btn = egui::Button::new(
+                RichText::new("恢复当前地图 2.10 默认点位").color(TEXT_PRIMARY),
+            )
+            .fill(BG_CARD_ALT)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(5));
+            if ui.add(reset_btn).clicked() {
                 match storage::reset_map_to_default(&self.base_dir, active_id) {
                     Ok(fresh) => {
                         self.maps.insert(active_id, fresh);
@@ -1898,6 +1904,17 @@ impl HMapApp {
                 }
             }
         });
+    }
+
+    fn toggle_marker_visibility(&mut self, kind: MarkerKind) {
+        let next = !self.config.filters.is_visible(kind);
+        self.config.filters.set_visible(kind, next);
+        self.dirty_config = true;
+        self.set_toast(format!(
+            "{}：{}",
+            kind.label_zh(),
+            if next { "已开启" } else { "已关闭" }
+        ));
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context) {
@@ -1939,25 +1956,17 @@ impl eframe::App for HMapApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Handle clean hidden-frame screen capture for fingerprints / auto-detect
-        if let Some((remaining_frames, action)) = self.pending_clean_capture.clone() {
-            if remaining_frames > 0 {
-                self.pending_clean_capture = Some((remaining_frames - 1, action));
-                ctx.request_repaint();
-                return;
-            } else {
-                self.pending_clean_capture = None;
-                self.execute_capture_action(ctx, action);
-            }
-        }
-
         if self.panel_open && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
             self.perform_undo();
         }
 
-        // If recording a new custom hotkey, suspend global hotkey actions so binding never fires accidentally
+        // Suspend global hotkey actions while recording a new binding or typing into a panel text box
         let recording = self.handle_hotkey_recording(ctx);
+        let typing_in_ui = self.panel_open && ctx.wants_keyboard_input();
         let events = if recording {
+            HotkeyEvents::default()
+        } else if typing_in_ui {
+            self.sync_hotkey_tracker(ctx);
             HotkeyEvents::default()
         } else {
             self.poll_hotkeys(ctx)
@@ -1979,33 +1988,23 @@ impl eframe::App for HMapApp {
         if events.map_mammons_pressed {
             self.switch_map(MapId::MammonsGulch, "手动切换");
         }
-        if events.toggle_xp_group_pressed {
-            let next = !self.config.filters.is_xp_group_enabled();
-            self.config.filters.set_xp_group(next);
-            self.dirty_config = true;
-            self.set_toast(if next {
-                "可刷经验点（猎塔/瞭望塔/军械库）: 已开启"
-            } else {
-                "可刷经验点（猎塔/瞭望塔/军械库）: 已关闭"
-            });
-        }
-        if events.capture_fingerprint_pressed {
-            let active_id = self.config.active_map;
-            self.pending_clean_capture = Some((2, PendingCapture::LearnFingerprint(active_id)));
-            ctx.request_repaint();
-            return;
-        }
-        if events.toggle_auto_detect_pressed {
-            self.config.auto_detect.enabled = !self.config.auto_detect.enabled;
-            self.dirty_config = true;
-            self.set_toast(if self.config.auto_detect.enabled {
-                "自动识别地图: 已开启"
-            } else {
-                "自动识别地图: 已关闭"
-            });
+        for (pressed, kind) in [
+            (events.toggle_armory_pressed, MarkerKind::Armory),
+            (events.toggle_hunting_tower_pressed, MarkerKind::HuntingTower),
+            (events.toggle_watchtower_pressed, MarkerKind::Watchtower),
+            (events.toggle_workbench_pressed, MarkerKind::Workbench),
+            (events.toggle_cash_register_pressed, MarkerKind::CashRegister),
+            (events.toggle_christmas_box_pressed, MarkerKind::ChristmasBox),
+        ] {
+            if pressed {
+                self.toggle_marker_visibility(kind);
+            }
         }
         if events.toggle_control_panel_pressed {
             self.panel_open = !self.panel_open;
+            self.frame_drag = None;
+            self.dragging_marker_idx = None;
+            self.dragging_marker_pushed_undo = false;
             let show_key = self.config.hotkeys.show_overlay.display_name();
             let panel_key = self.config.hotkeys.toggle_control_panel.display_name();
             self.set_toast(if self.panel_open {
@@ -2025,26 +2024,8 @@ impl eframe::App for HMapApp {
             });
         }
 
-        if events.show_overlay_pressed {
-            if self.config.trigger_mode == TriggerMode::ToggleTab {
-                self.overlay_toggled_visible = !self.overlay_toggled_visible;
-            }
-            if self.config.auto_detect.enabled && self.has_any_fingerprints() {
-                let cooldown_ok = self
-                    .last_detect_at
-                    .map(|t| {
-                        t.elapsed() >= Duration::from_millis(self.config.auto_detect.cooldown_ms)
-                    })
-                    .unwrap_or(true);
-                if cooldown_ok {
-                    self.pending_detect_at = Some(
-                        Instant::now() + Duration::from_millis(self.config.auto_detect.delay_ms),
-                    );
-                }
-            }
-        }
-        if events.show_overlay_released {
-            self.pending_detect_at = None;
+        if events.show_overlay_pressed && self.config.trigger_mode == TriggerMode::ToggleTab {
+            self.overlay_toggled_visible = !self.overlay_toggled_visible;
         }
 
         let overlay_active = self.panel_open
@@ -2057,26 +2038,29 @@ impl eframe::App for HMapApp {
                 TriggerMode::ToggleTab => self.overlay_toggled_visible,
             };
 
-        if overlay_active && !self.panel_open {
-            if let Some(target_time) = self.pending_detect_at {
-                if Instant::now() >= target_time {
-                    self.pending_detect_at = None;
-                    self.pending_clean_capture = Some((1, PendingCapture::AutoDetect));
-                    ctx.request_repaint();
-                    return;
-                }
-            }
-        }
-
         self.sync_passthrough(ctx);
 
-        egui::CentralPanel::default()
+        let screen_rect = ctx.screen_rect();
+        // Allocate the interactive background canvas inside CentralPanel (Order::Background) so
+        // egui automatically routes clicks/drags to the floating control panel (Order::Middle)
+        // when hovering over UI widgets, and to the map canvas everywhere else.
+        let canvas_resp = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |_ui| {});
+            .show(ctx, |ui| {
+                if self.panel_open && self.recording_hotkey.is_none() {
+                    Some(ui.interact(
+                        screen_rect,
+                        egui::Id::new("hmap_canvas_interact"),
+                        Sense::click_and_drag(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .inner;
 
         if overlay_active {
-            let screen_rect = ctx.screen_rect();
-            self.draw_map_canvas(ctx, screen_rect);
+            self.draw_map_canvas(ctx, screen_rect, canvas_resp.as_ref());
         }
 
         if self.panel_open {
@@ -2091,6 +2075,96 @@ impl eframe::App for HMapApp {
             Duration::from_millis(25)
         };
         ctx.request_repaint_after(interval);
+    }
+}
+
+/// Move or resize the calibration map frame in screen coordinates.
+/// When `lock_square` is true, resizing from any corner keeps the opposite corner anchored.
+fn resize_or_move_map_rect(
+    mode: FrameDragMode,
+    start_pos: Pos2,
+    start_rect: Rect,
+    current_pos: Pos2,
+    screen_size: Vec2,
+    lock_square: bool,
+) -> Rect {
+    let sw = screen_size.x.max(200.0);
+    let sh = screen_size.y.max(200.0);
+    let min_side = 100.0_f32;
+    let delta = current_pos - start_pos;
+
+    if mode == FrameDragMode::Move {
+        let w = start_rect.width().clamp(min_side, sw);
+        let h = start_rect.height().clamp(min_side, sh);
+        let min_x = (start_rect.min.x + delta.x).clamp(0.0, (sw - w).max(0.0));
+        let min_y = (start_rect.min.y + delta.y).clamp(0.0, (sh - h).max(0.0));
+        return Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::new(w, h));
+    }
+
+    if !lock_square {
+        let mut r = start_rect;
+        match mode {
+            FrameDragMode::Move => {}
+            FrameDragMode::ResizeNw => {
+                r.min.x = (start_rect.min.x + delta.x).clamp(0.0, start_rect.max.x - min_side);
+                r.min.y = (start_rect.min.y + delta.y).clamp(0.0, start_rect.max.y - min_side);
+            }
+            FrameDragMode::ResizeNe => {
+                r.max.x = (start_rect.max.x + delta.x).clamp(start_rect.min.x + min_side, sw);
+                r.min.y = (start_rect.min.y + delta.y).clamp(0.0, start_rect.max.y - min_side);
+            }
+            FrameDragMode::ResizeSw => {
+                r.min.x = (start_rect.min.x + delta.x).clamp(0.0, start_rect.max.x - min_side);
+                r.max.y = (start_rect.max.y + delta.y).clamp(start_rect.min.y + min_side, sh);
+            }
+            FrameDragMode::ResizeSe => {
+                r.max.x = (start_rect.max.x + delta.x).clamp(start_rect.min.x + min_side, sw);
+                r.max.y = (start_rect.max.y + delta.y).clamp(start_rect.min.y + min_side, sh);
+            }
+        }
+        return r;
+    }
+
+    match mode {
+        FrameDragMode::Move => start_rect,
+        FrameDragMode::ResizeNw => {
+            let anchor = start_rect.right_bottom();
+            let max_side = anchor.x.min(anchor.y).max(min_side);
+            let dx = anchor.x - (start_rect.min.x + delta.x);
+            let dy = anchor.y - (start_rect.min.y + delta.y);
+            let side = dx.max(dy).clamp(min_side, max_side);
+            Rect::from_min_max(Pos2::new(anchor.x - side, anchor.y - side), anchor)
+        }
+        FrameDragMode::ResizeNe => {
+            let anchor = start_rect.left_bottom();
+            let max_side = (sw - anchor.x).min(anchor.y).max(min_side);
+            let dx = (start_rect.max.x + delta.x) - anchor.x;
+            let dy = anchor.y - (start_rect.min.y + delta.y);
+            let side = dx.max(dy).clamp(min_side, max_side);
+            Rect::from_min_max(
+                Pos2::new(anchor.x, anchor.y - side),
+                Pos2::new(anchor.x + side, anchor.y),
+            )
+        }
+        FrameDragMode::ResizeSw => {
+            let anchor = start_rect.right_top();
+            let max_side = anchor.x.min(sh - anchor.y).max(min_side);
+            let dx = anchor.x - (start_rect.min.x + delta.x);
+            let dy = (start_rect.max.y + delta.y) - anchor.y;
+            let side = dx.max(dy).clamp(min_side, max_side);
+            Rect::from_min_max(
+                Pos2::new(anchor.x - side, anchor.y),
+                Pos2::new(anchor.x, anchor.y + side),
+            )
+        }
+        FrameDragMode::ResizeSe => {
+            let anchor = start_rect.left_top();
+            let max_side = (sw - anchor.x).min(sh - anchor.y).max(min_side);
+            let dx = (start_rect.max.x + delta.x) - anchor.x;
+            let dy = (start_rect.max.y + delta.y) - anchor.y;
+            let side = dx.max(dy).clamp(min_side, max_side);
+            Rect::from_min_max(anchor, Pos2::new(anchor.x + side, anchor.y + side))
+        }
     }
 }
 
@@ -2173,13 +2247,38 @@ fn configure_visuals(ctx: &egui::Context) {
     visuals.window_fill = BG_WINDOW;
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.extreme_bg_color = Color32::from_rgb(12, 15, 22);
+    visuals.faint_bg_color = BG_CARD;
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.selection.bg_fill = ACCENT_CRIMSON;
+    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.noninteractive.bg_fill = BG_CARD;
+    visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
     visuals.widgets.inactive.bg_fill = BG_CARD_ALT;
     visuals.widgets.inactive.weak_bg_fill = BG_CARD_ALT;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 46, 62);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(38, 46, 62);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_CRIMSON);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
     visuals.widgets.active.bg_fill = ACCENT_CRIMSON;
-    ctx.set_visuals(visuals);
+    visuals.widgets.active.weak_bg_fill = ACCENT_CRIMSON;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.open.bg_fill = BG_CARD_ALT;
+    visuals.widgets.open.weak_bg_fill = BG_CARD_ALT;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_CRIMSON);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -2221,3 +2320,61 @@ fn install_cjk_fonts(ctx: &egui::Context) {
     }
     log::warn!("No CJK system font found; place a font at assets/font.ttf if needed");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_move_map_rect_clamps_to_screen() {
+        let screen = Vec2::new(1920.0, 1080.0);
+        let start = Rect::from_min_size(Pos2::new(500.0, 100.0), Vec2::new(800.0, 800.0));
+        let moved = resize_or_move_map_rect(
+            FrameDragMode::Move,
+            Pos2::new(600.0, 200.0),
+            start,
+            Pos2::new(720.0, 260.0),
+            screen,
+            true,
+        );
+        assert!((moved.min.x - 620.0).abs() < 1e-3);
+        assert!((moved.min.y - 160.0).abs() < 1e-3);
+        assert!((moved.width() - 800.0).abs() < 1e-3);
+        assert!((moved.height() - 800.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_square_corner_resize_anchors_opposite_corner() {
+        let screen = Vec2::new(1920.0, 1080.0);
+        let start = Rect::from_min_size(Pos2::new(500.0, 100.0), Vec2::new(600.0, 600.0));
+
+        // Dragging NW corner outward by (-50, 0) expands square while keeping SE (1100, 700) fixed
+        let nw = resize_or_move_map_rect(
+            FrameDragMode::ResizeNw,
+            Pos2::new(500.0, 100.0),
+            start,
+            Pos2::new(450.0, 100.0),
+            screen,
+            true,
+        );
+        assert!((nw.right_bottom().x - 1100.0).abs() < 1e-3);
+        assert!((nw.right_bottom().y - 700.0).abs() < 1e-3);
+        assert!((nw.width() - 650.0).abs() < 1e-3);
+        assert!((nw.height() - 650.0).abs() < 1e-3);
+
+        // Dragging SE corner inward keeps NW (500, 100) fixed
+        let se = resize_or_move_map_rect(
+            FrameDragMode::ResizeSe,
+            Pos2::new(1100.0, 700.0),
+            start,
+            Pos2::new(900.0, 500.0),
+            screen,
+            true,
+        );
+        assert!((se.left_top().x - 500.0).abs() < 1e-3);
+        assert!((se.left_top().y - 100.0).abs() < 1e-3);
+        assert!((se.width() - 400.0).abs() < 1e-3);
+        assert!((se.height() - 400.0).abs() < 1e-3);
+    }
+}
+

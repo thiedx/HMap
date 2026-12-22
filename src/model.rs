@@ -84,12 +84,27 @@ impl MarkerKind {
         MarkerKind::ChristmasBox,
     ];
 
-    /// The three POI categories where Bloodline XP / Upgrade envelopes spawn reliably.
-    pub const XP_GROUP: [MarkerKind; 3] = [
+    /// The six active POI categories displayed in the control panel and map overlay.
+    pub const DISPLAYED: [MarkerKind; 6] = [
         MarkerKind::Armory,
         MarkerKind::HuntingTower,
         MarkerKind::Watchtower,
+        MarkerKind::Workbench,
+        MarkerKind::CashRegister,
+        MarkerKind::ChristmasBox,
     ];
+
+    pub fn is_displayed(self) -> bool {
+        matches!(
+            self,
+            MarkerKind::Armory
+                | MarkerKind::HuntingTower
+                | MarkerKind::Watchtower
+                | MarkerKind::Workbench
+                | MarkerKind::CashRegister
+                | MarkerKind::ChristmasBox
+        )
+    }
 
     pub fn label_zh(self) -> &'static str {
         match self {
@@ -650,28 +665,66 @@ pub enum HotkeyAction {
     MapLawson,
     MapDeSalle,
     MapMammons,
-    ToggleXpGroup,
-    CaptureFingerprint,
-    ToggleAutoDetect,
     ToggleControlPanel,
     LockOverlay,
     ExitApp,
+    ToggleArmory,
+    ToggleHuntingTower,
+    ToggleWatchtower,
+    ToggleWorkbench,
+    ToggleCashRegister,
+    ToggleChristmasBox,
 }
 
 impl HotkeyAction {
-    pub const ALL: [HotkeyAction; 11] = [
+    pub const GENERAL: [HotkeyAction; 8] = [
         HotkeyAction::ShowOverlay,
         HotkeyAction::MapStillwater,
         HotkeyAction::MapLawson,
         HotkeyAction::MapDeSalle,
         HotkeyAction::MapMammons,
-        HotkeyAction::ToggleXpGroup,
-        HotkeyAction::CaptureFingerprint,
-        HotkeyAction::ToggleAutoDetect,
         HotkeyAction::ToggleControlPanel,
         HotkeyAction::LockOverlay,
         HotkeyAction::ExitApp,
     ];
+
+    pub const POINT_TOGGLES: [HotkeyAction; 6] = [
+        HotkeyAction::ToggleArmory,
+        HotkeyAction::ToggleHuntingTower,
+        HotkeyAction::ToggleWatchtower,
+        HotkeyAction::ToggleWorkbench,
+        HotkeyAction::ToggleCashRegister,
+        HotkeyAction::ToggleChristmasBox,
+    ];
+
+    pub const ALL: [HotkeyAction; 14] = [
+        HotkeyAction::ShowOverlay,
+        HotkeyAction::MapStillwater,
+        HotkeyAction::MapLawson,
+        HotkeyAction::MapDeSalle,
+        HotkeyAction::MapMammons,
+        HotkeyAction::ToggleControlPanel,
+        HotkeyAction::LockOverlay,
+        HotkeyAction::ExitApp,
+        HotkeyAction::ToggleArmory,
+        HotkeyAction::ToggleHuntingTower,
+        HotkeyAction::ToggleWatchtower,
+        HotkeyAction::ToggleWorkbench,
+        HotkeyAction::ToggleCashRegister,
+        HotkeyAction::ToggleChristmasBox,
+    ];
+
+    pub fn marker_kind(self) -> Option<MarkerKind> {
+        match self {
+            HotkeyAction::ToggleArmory => Some(MarkerKind::Armory),
+            HotkeyAction::ToggleHuntingTower => Some(MarkerKind::HuntingTower),
+            HotkeyAction::ToggleWatchtower => Some(MarkerKind::Watchtower),
+            HotkeyAction::ToggleWorkbench => Some(MarkerKind::Workbench),
+            HotkeyAction::ToggleCashRegister => Some(MarkerKind::CashRegister),
+            HotkeyAction::ToggleChristmasBox => Some(MarkerKind::ChristmasBox),
+            _ => None,
+        }
+    }
 
     pub fn label_zh(self) -> &'static str {
         match self {
@@ -680,12 +733,15 @@ impl HotkeyAction {
             HotkeyAction::MapLawson => "切换到：劳森三角洲",
             HotkeyAction::MapDeSalle => "切换到：德萨尔",
             HotkeyAction::MapMammons => "切换到：玛门峡谷",
-            HotkeyAction::ToggleXpGroup => "开关可刷经验点（猎塔/瞭望塔/军械库）",
-            HotkeyAction::CaptureFingerprint => "采集当前地图识图指纹",
-            HotkeyAction::ToggleAutoDetect => "开关自动识别地图",
             HotkeyAction::ToggleControlPanel => "打开 / 隐藏控制面板（穿透切换）",
             HotkeyAction::LockOverlay => "锁定覆盖层常显",
             HotkeyAction::ExitApp => "退出程序",
+            HotkeyAction::ToggleArmory => "开关：军械库",
+            HotkeyAction::ToggleHuntingTower => "开关：猎塔",
+            HotkeyAction::ToggleWatchtower => "开关：瞭望塔",
+            HotkeyAction::ToggleWorkbench => "开关：工作台",
+            HotkeyAction::ToggleCashRegister => "开关：收银机",
+            HotkeyAction::ToggleChristmasBox => "开关：圣诞箱",
         }
     }
 }
@@ -699,12 +755,15 @@ pub struct HotkeyConfig {
     pub map_lawson: KeyCode,
     pub map_desalle: KeyCode,
     pub map_mammons: KeyCode,
-    pub toggle_xp_group: KeyCode,
-    pub capture_fingerprint: KeyCode,
-    pub toggle_auto_detect: KeyCode,
     pub toggle_control_panel: KeyCode,
     pub lock_overlay: KeyCode,
     pub exit_app: KeyCode,
+    pub toggle_armory: KeyCode,
+    pub toggle_hunting_tower: KeyCode,
+    pub toggle_watchtower: KeyCode,
+    pub toggle_workbench: KeyCode,
+    pub toggle_cash_register: KeyCode,
+    pub toggle_christmas_box: KeyCode,
 }
 
 impl Default for HotkeyConfig {
@@ -715,12 +774,15 @@ impl Default for HotkeyConfig {
             map_lawson: KeyCode::F2,
             map_desalle: KeyCode::F3,
             map_mammons: KeyCode::F4,
-            toggle_xp_group: KeyCode::F5,
-            capture_fingerprint: KeyCode::F6,
-            toggle_auto_detect: KeyCode::F7,
             toggle_control_panel: KeyCode::F8,
             lock_overlay: KeyCode::F9,
             exit_app: KeyCode::End,
+            toggle_armory: KeyCode::Numpad1,
+            toggle_hunting_tower: KeyCode::Numpad2,
+            toggle_watchtower: KeyCode::Numpad3,
+            toggle_workbench: KeyCode::Numpad4,
+            toggle_cash_register: KeyCode::Numpad5,
+            toggle_christmas_box: KeyCode::Numpad6,
         }
     }
 }
@@ -733,12 +795,15 @@ impl HotkeyConfig {
             HotkeyAction::MapLawson => self.map_lawson,
             HotkeyAction::MapDeSalle => self.map_desalle,
             HotkeyAction::MapMammons => self.map_mammons,
-            HotkeyAction::ToggleXpGroup => self.toggle_xp_group,
-            HotkeyAction::CaptureFingerprint => self.capture_fingerprint,
-            HotkeyAction::ToggleAutoDetect => self.toggle_auto_detect,
             HotkeyAction::ToggleControlPanel => self.toggle_control_panel,
             HotkeyAction::LockOverlay => self.lock_overlay,
             HotkeyAction::ExitApp => self.exit_app,
+            HotkeyAction::ToggleArmory => self.toggle_armory,
+            HotkeyAction::ToggleHuntingTower => self.toggle_hunting_tower,
+            HotkeyAction::ToggleWatchtower => self.toggle_watchtower,
+            HotkeyAction::ToggleWorkbench => self.toggle_workbench,
+            HotkeyAction::ToggleCashRegister => self.toggle_cash_register,
+            HotkeyAction::ToggleChristmasBox => self.toggle_christmas_box,
         }
     }
 
@@ -749,12 +814,15 @@ impl HotkeyConfig {
             HotkeyAction::MapLawson => self.map_lawson = key,
             HotkeyAction::MapDeSalle => self.map_desalle = key,
             HotkeyAction::MapMammons => self.map_mammons = key,
-            HotkeyAction::ToggleXpGroup => self.toggle_xp_group = key,
-            HotkeyAction::CaptureFingerprint => self.capture_fingerprint = key,
-            HotkeyAction::ToggleAutoDetect => self.toggle_auto_detect = key,
             HotkeyAction::ToggleControlPanel => self.toggle_control_panel = key,
             HotkeyAction::LockOverlay => self.lock_overlay = key,
             HotkeyAction::ExitApp => self.exit_app = key,
+            HotkeyAction::ToggleArmory => self.toggle_armory = key,
+            HotkeyAction::ToggleHuntingTower => self.toggle_hunting_tower = key,
+            HotkeyAction::ToggleWatchtower => self.toggle_watchtower = key,
+            HotkeyAction::ToggleWorkbench => self.toggle_workbench = key,
+            HotkeyAction::ToggleCashRegister => self.toggle_cash_register = key,
+            HotkeyAction::ToggleChristmasBox => self.toggle_christmas_box = key,
         }
     }
 
@@ -1002,6 +1070,15 @@ impl MapRect {
             self.clamp();
         }
     }
+
+    pub fn enforce_square_from_width(&mut self, screen_size: Vec2) {
+        if screen_size.x > 0.0 && screen_size.y > 0.0 {
+            let side_px = (self.width * screen_size.x).min(screen_size.y);
+            self.width = (side_px / screen_size.x).clamp(0.10, 1.0);
+            self.height = (side_px / screen_size.y).clamp(0.10, 1.0);
+            self.clamp();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1059,18 +1136,17 @@ impl Default for FilterConfig {
 
 impl FilterConfig {
     pub fn is_visible(&self, kind: MarkerKind) -> bool {
+        if !kind.is_displayed() {
+            return false;
+        }
         match kind {
-            MarkerKind::Spawn => self.spawn,
             MarkerKind::Armory => self.armory,
             MarkerKind::HuntingTower => self.hunting_tower,
             MarkerKind::Watchtower => self.watchtower,
             MarkerKind::Workbench => self.workbench,
-            MarkerKind::WildTarget => self.wild_target,
-            MarkerKind::Beetle => self.beetle,
-            MarkerKind::EasterEgg => self.easter_egg,
-            MarkerKind::MeleeWeapon => self.melee_weapon,
             MarkerKind::CashRegister => self.cash_register,
             MarkerKind::ChristmasBox => self.christmas_box,
+            _ => false,
         }
     }
 
@@ -1090,41 +1166,11 @@ impl FilterConfig {
         }
     }
 
-    pub fn is_xp_group_enabled(&self) -> bool {
-        self.armory && self.hunting_tower && self.watchtower
-    }
-
-    pub fn set_xp_group(&mut self, enabled: bool) {
-        self.armory = enabled;
-        self.hunting_tower = enabled;
-        self.watchtower = enabled;
-    }
-
     pub fn visible_count(&self) -> usize {
-        MarkerKind::ALL
+        MarkerKind::DISPLAYED
             .iter()
             .filter(|&&k| self.is_visible(k))
             .count()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AutoDetectConfig {
-    pub enabled: bool,
-    pub delay_ms: u64,
-    pub min_confidence: f32,
-    pub cooldown_ms: u64,
-}
-
-impl Default for AutoDetectConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            delay_ms: 140,
-            min_confidence: 0.78,
-            cooldown_ms: 1500,
-        }
     }
 }
 
@@ -1142,7 +1188,6 @@ pub struct AppConfig {
     pub filters: FilterConfig,
     pub colors: MarkerColorConfig,
     pub hotkeys: HotkeyConfig,
-    pub auto_detect: AutoDetectConfig,
     pub custom_background_dir: String,
 }
 
@@ -1158,7 +1203,6 @@ impl Default for AppConfig {
             filters: FilterConfig::default(),
             colors: MarkerColorConfig::default(),
             hotkeys: HotkeyConfig::default(),
-            auto_detect: AutoDetectConfig::default(),
             custom_background_dir: "data/backgrounds".to_string(),
         }
     }
@@ -1193,21 +1237,33 @@ mod tests {
     }
 
     #[test]
-    fn test_filter_and_xp_group() {
+    fn test_filter_only_six_displayed_kinds() {
         let mut f = FilterConfig::default();
-        assert!(f.is_xp_group_enabled());
         assert_eq!(f.visible_count(), 6);
-        f.set_xp_group(false);
-        assert!(!f.is_xp_group_enabled());
-        assert!(!f.armory && !f.hunting_tower && !f.watchtower);
+        assert!(!f.is_visible(MarkerKind::Spawn));
+        assert!(!f.is_visible(MarkerKind::WildTarget));
+        assert!(f.is_visible(MarkerKind::Armory));
+        assert!(f.is_visible(MarkerKind::ChristmasBox));
+        f.set_visible(MarkerKind::Armory, false);
+        assert_eq!(f.visible_count(), 5);
     }
 
     #[test]
     fn test_hotkey_get_set_roundtrip() {
         let mut hk = HotkeyConfig::default();
         assert_eq!(hk.get(HotkeyAction::ShowOverlay), KeyCode::Tab);
+        assert_eq!(hk.get(HotkeyAction::ToggleArmory), KeyCode::Numpad1);
+        assert_eq!(hk.get(HotkeyAction::ToggleHuntingTower), KeyCode::Numpad2);
+        assert_eq!(hk.get(HotkeyAction::ToggleWatchtower), KeyCode::Numpad3);
+        assert_eq!(hk.get(HotkeyAction::ToggleWorkbench), KeyCode::Numpad4);
+        assert_eq!(hk.get(HotkeyAction::ToggleCashRegister), KeyCode::Numpad5);
+        assert_eq!(hk.get(HotkeyAction::ToggleChristmasBox), KeyCode::Numpad6);
+        assert_eq!(KeyCode::Numpad1.to_vk(), 0x61);
+        assert_eq!(KeyCode::Numpad6.to_vk(), 0x66);
         hk.set(HotkeyAction::ShowOverlay, KeyCode::M);
+        hk.set(HotkeyAction::ToggleArmory, KeyCode::Numpad9);
         assert_eq!(hk.get(HotkeyAction::ShowOverlay), KeyCode::M);
+        assert_eq!(hk.get(HotkeyAction::ToggleArmory), KeyCode::Numpad9);
         assert_eq!(KeyCode::M.to_vk(), 0x4D);
     }
 }

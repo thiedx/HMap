@@ -23,12 +23,15 @@ pub struct HotkeyEvents {
     pub map_lawson_pressed: bool,
     pub map_desalle_pressed: bool,
     pub map_mammons_pressed: bool,
-    pub toggle_xp_group_pressed: bool,
-    pub capture_fingerprint_pressed: bool,
-    pub toggle_auto_detect_pressed: bool,
     pub toggle_control_panel_pressed: bool,
     pub lock_overlay_pressed: bool,
     pub exit_app_pressed: bool,
+    pub toggle_armory_pressed: bool,
+    pub toggle_hunting_tower_pressed: bool,
+    pub toggle_watchtower_pressed: bool,
+    pub toggle_workbench_pressed: bool,
+    pub toggle_cash_register_pressed: bool,
+    pub toggle_christmas_box_pressed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -78,12 +81,15 @@ impl HotkeyTracker {
             map_lawson_pressed: is_pressed(config.map_lawson, &self.prev_down),
             map_desalle_pressed: is_pressed(config.map_desalle, &self.prev_down),
             map_mammons_pressed: is_pressed(config.map_mammons, &self.prev_down),
-            toggle_xp_group_pressed: is_pressed(config.toggle_xp_group, &self.prev_down),
-            capture_fingerprint_pressed: is_pressed(config.capture_fingerprint, &self.prev_down),
-            toggle_auto_detect_pressed: is_pressed(config.toggle_auto_detect, &self.prev_down),
             toggle_control_panel_pressed: is_pressed(config.toggle_control_panel, &self.prev_down),
             lock_overlay_pressed: is_pressed(config.lock_overlay, &self.prev_down),
             exit_app_pressed: is_pressed(config.exit_app, &self.prev_down),
+            toggle_armory_pressed: is_pressed(config.toggle_armory, &self.prev_down),
+            toggle_hunting_tower_pressed: is_pressed(config.toggle_hunting_tower, &self.prev_down),
+            toggle_watchtower_pressed: is_pressed(config.toggle_watchtower, &self.prev_down),
+            toggle_workbench_pressed: is_pressed(config.toggle_workbench, &self.prev_down),
+            toggle_cash_register_pressed: is_pressed(config.toggle_cash_register, &self.prev_down),
+            toggle_christmas_box_pressed: is_pressed(config.toggle_christmas_box, &self.prev_down),
         };
 
         for (k, v) in current {
@@ -122,3 +128,38 @@ pub fn capture_screen_region(x: i32, y: i32, width: i32, height: i32) -> Option<
 pub fn is_windows_native() -> bool {
     cfg!(windows)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_poi_toggle_hotkeys_edge_triggered() {
+        let cfg = HotkeyConfig::default();
+        let mut tracker = HotkeyTracker::default();
+
+        // Frame 1: Numpad1 & Numpad6 pressed -> edge fires once
+        let ev1 = tracker.update(&cfg, |k| {
+            matches!(k, KeyCode::Numpad1 | KeyCode::Numpad6)
+        });
+        assert!(ev1.toggle_armory_pressed);
+        assert!(ev1.toggle_christmas_box_pressed);
+        assert!(!ev1.toggle_hunting_tower_pressed);
+
+        // Frame 2: Still held -> edge does NOT refire
+        let ev2 = tracker.update(&cfg, |k| {
+            matches!(k, KeyCode::Numpad1 | KeyCode::Numpad6)
+        });
+        assert!(!ev2.toggle_armory_pressed);
+        assert!(!ev2.toggle_christmas_box_pressed);
+
+        // Frame 3: Released
+        let _ = tracker.update(&cfg, |_| false);
+
+        // Frame 4: Numpad3 pressed -> watchtower fires
+        let ev4 = tracker.update(&cfg, |k| k == KeyCode::Numpad3);
+        assert!(ev4.toggle_watchtower_pressed);
+        assert!(!ev4.toggle_armory_pressed);
+    }
+}
+

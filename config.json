@@ -45,18 +45,15 @@
     "map_lawson": "f2",
     "map_desalle": "f3",
     "map_mammons": "f4",
-    "toggle_xp_group": "f5",
-    "capture_fingerprint": "f6",
-    "toggle_auto_detect": "f7",
     "toggle_control_panel": "f8",
     "lock_overlay": "f9",
-    "exit_app": "end"
-  },
-  "auto_detect": {
-    "enabled": true,
-    "delay_ms": 140,
-    "min_confidence": 0.78,
-    "cooldown_ms": 1500
+    "exit_app": "end",
+    "toggle_armory": "numpad1",
+    "toggle_hunting_tower": "numpad2",
+    "toggle_watchtower": "numpad3",
+    "toggle_workbench": "numpad4",
+    "toggle_cash_register": "numpad5",
+    "toggle_christmas_box": "numpad6"
   },
   "custom_background_dir": "data/backgrounds"
 }
