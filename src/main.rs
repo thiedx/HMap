@@ -8,9 +8,16 @@ use hmap::platform;
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let start_in_editor = std::env::args().any(|a| a == "--editor" || a == "-e");
+    // Open the interactive control/calibration panel by default when double-clicked on desktop
+    // so users immediately see the UI. Pass `--overlay` or `--silent` to launch directly into
+    // click-through hold-Tab game overlay mode.
+    let start_in_overlay = std::env::args().any(|a| a == "--overlay" || a == "--silent");
+    let start_in_editor = !start_in_overlay;
     let (screen_w, screen_h) = platform::primary_monitor_size();
 
+    // Always initialize with `mouse_passthrough(false)` to avoid the winit/eframe Windows bug
+    // (emilk/egui#2537) where enabling WS_EX_LAYERED before the first present makes the window
+    // permanently invisible. Passthrough is applied cleanly after the first frames render.
     let viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
         .with_decorations(!platform::is_windows_native())
@@ -18,7 +25,7 @@ fn main() -> eframe::Result<()> {
         .with_always_on_top()
         .with_position([0.0, 0.0])
         .with_inner_size([screen_w, screen_h])
-        .with_mouse_passthrough(platform::is_windows_native() && !start_in_editor);
+        .with_mouse_passthrough(false);
 
     let options = eframe::NativeOptions {
         viewport,

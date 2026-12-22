@@ -41,7 +41,7 @@ jobs:
           Copy-Item -Recurse data dist/HMap/data
           Compress-Archive -Path dist/HMap/* -DestinationPath dist/HMap-windows-x64.zip -Force
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: HMap-windows-x64
           path: dist/HMap-windows-x64.zip

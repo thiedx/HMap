@@ -3,18 +3,19 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+    GetDeviceCaps, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, LOGPIXELSX, SRCCOPY,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_END, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
     VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    GWL_EXSTYLE, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    FindWindowW, GetSystemMetrics, GetWindowLongPtrW, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::detector::CapturedFrame;
@@ -24,14 +25,24 @@ fn is_vk_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
 }
 
-/// Returns primary monitor dimensions in physical pixels.
-/// Subtracts 1px from height to prevent Windows DWM from promoting a borderless
-/// OpenGL window into opaque exclusive-fullscreen flip mode, preserving per-pixel alpha.
+/// Returns primary monitor dimensions in DPI-scaled logical points for egui/winit.
+/// Subtracts 1 physical pixel from height to keep Windows DWM per-pixel alpha active
+/// instead of promoting the borderless OpenGL window into opaque exclusive fullscreen.
 pub fn primary_monitor_size() -> (f32, f32) {
     unsafe {
-        let w = GetSystemMetrics(SM_CXSCREEN).max(1280) as f32;
-        let h = (GetSystemMetrics(SM_CYSCREEN).max(720) - 1) as f32;
-        (w, h)
+        let phys_w = GetSystemMetrics(SM_CXSCREEN).max(1280) as f32;
+        let phys_h = (GetSystemMetrics(SM_CYSCREEN).max(720) - 1) as f32;
+
+        let hdc = GetDC(null_mut());
+        let dpi = if !hdc.is_null() {
+            let d = GetDeviceCaps(hdc, LOGPIXELSX as i32);
+            ReleaseDC(null_mut(), hdc);
+            d.max(96) as f32
+        } else {
+            96.0
+        };
+        let scale = (dpi / 96.0).max(1.0);
+        (phys_w / scale, phys_h / scale)
     }
 }
 
@@ -60,6 +71,10 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 /// Enforce Win32 extended window styles for click-through topmost overlay vs interactive editor.
+///
+/// Crucially calls `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)` whenever
+/// `WS_EX_LAYERED` is applied so Windows does not leave the layered window invisible
+/// (working around emilk/egui#2537 / winit's `set_cursor_hittest` caveat on Windows).
 pub fn apply_window_passthrough(window_title: &str, passthrough: bool) {
     let wide = to_wide_null(window_title);
     unsafe {
@@ -68,13 +83,15 @@ pub fn apply_window_passthrough(window_title: &str, passthrough: bool) {
             return;
         }
         let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as usize;
-        ex_style |= (WS_EX_TOPMOST | WS_EX_LAYERED) as usize;
+        ex_style |= WS_EX_TOPMOST as usize;
         if passthrough {
-            ex_style |= (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as usize;
+            ex_style |= (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as usize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         } else {
-            ex_style &= !((WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as usize);
+            ex_style &= !((WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as usize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
         }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,

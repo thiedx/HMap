@@ -58,6 +58,8 @@ pub struct HMapApp {
     locked_visible: bool,
     editor_mode: bool,
     last_passthrough: Option<bool>,
+    frame_count: u32,
+    passthrough_reassert_frames: u8,
 
     // Auto-detection & fingerprint learning
     pending_detect_at: Option<Instant>,
@@ -107,6 +109,8 @@ impl HMapApp {
             locked_visible: false,
             editor_mode: initial_editor,
             last_passthrough: None,
+            frame_count: 0,
+            passthrough_reassert_frames: 0,
             pending_detect_at: None,
             last_detect_at: None,
             pending_clean_capture: None,
@@ -128,7 +132,9 @@ impl HMapApp {
         };
 
         if initial_editor {
-            app.set_toast("已进入编辑/校准模式 — 按 F8 切换回游戏内长按 Tab 穿透模式");
+            app.set_toast("HMap 已启动 — 可直接校准/编辑点位，按 F8 进入游戏长按 Tab 穿透模式");
+        } else {
+            app.set_toast("HMap 已启动 — 局内长按 Tab 显示点位 · 按 F8 打开设置 · 按 End 退出");
         }
         app
     }
@@ -214,11 +220,26 @@ impl HMapApp {
     }
 
     fn sync_passthrough(&mut self, ctx: &egui::Context) {
+        self.frame_count = self.frame_count.saturating_add(1);
         let desired_passthrough = !self.editor_mode;
+
+        // Wait for the first 2 frames to present before activating Win32 WS_EX_LAYERED
+        // so the window is guaranteed visible before switching into click-through mode.
+        if desired_passthrough && self.frame_count < 3 {
+            ctx.request_repaint();
+            return;
+        }
+
         if self.last_passthrough != Some(desired_passthrough) {
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(desired_passthrough));
             platform::apply_window_passthrough(WINDOW_TITLE, desired_passthrough);
             self.last_passthrough = Some(desired_passthrough);
+            self.passthrough_reassert_frames = 3;
+            ctx.request_repaint();
+        } else if self.passthrough_reassert_frames > 0 {
+            platform::apply_window_passthrough(WINDOW_TITLE, desired_passthrough);
+            self.passthrough_reassert_frames -= 1;
+            ctx.request_repaint();
         }
     }
 
