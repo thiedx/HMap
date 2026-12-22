@@ -7,10 +7,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetDeviceCaps, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, LOGPIXELSX, SRCCOPY,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_END, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
-    VK_TAB,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetSystemMetrics, GetWindowLongPtrW, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SM_CXSCREEN,
@@ -19,7 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::detector::CapturedFrame;
-use crate::platform::GlobalKeyState;
+use crate::model::KeyCode;
 
 fn is_vk_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
@@ -46,21 +43,13 @@ pub fn primary_monitor_size() -> (f32, f32) {
     }
 }
 
-/// Poll global key states via standard Win32 GetAsyncKeyState (no hooks, no game memory access).
-pub fn poll_global_keys() -> GlobalKeyState {
-    GlobalKeyState {
-        tab: is_vk_down(VK_TAB),
-        f1: is_vk_down(VK_F1),
-        f2: is_vk_down(VK_F2),
-        f3: is_vk_down(VK_F3),
-        f4: is_vk_down(VK_F4),
-        f5: is_vk_down(VK_F5),
-        f6: is_vk_down(VK_F6),
-        f7: is_vk_down(VK_F7),
-        f8: is_vk_down(VK_F8),
-        f9: is_vk_down(VK_F9),
-        end: is_vk_down(VK_END),
-    }
+/// Poll any user-configured key via standard Win32 GetAsyncKeyState (no hooks, no game memory access).
+pub fn is_key_down(key: KeyCode) -> bool {
+    is_vk_down(key.to_vk())
+}
+
+pub fn is_escape_down() -> bool {
+    is_vk_down(VK_ESCAPE)
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -70,11 +59,10 @@ fn to_wide_null(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Enforce Win32 extended window styles for click-through topmost overlay vs interactive editor.
+/// Enforce Win32 extended window styles for click-through topmost overlay vs interactive control panel.
 ///
-/// Crucially calls `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)` whenever
-/// `WS_EX_LAYERED` is applied so Windows does not leave the layered window invisible
-/// (working around emilk/egui#2537 / winit's `set_cursor_hittest` caveat on Windows).
+/// Calls `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)` whenever `WS_EX_LAYERED`
+/// is applied so Windows keeps the layered window visible (working around emilk/egui#2537).
 pub fn apply_window_passthrough(window_title: &str, passthrough: bool) {
     let wide = to_wide_null(window_title);
     unsafe {
@@ -138,7 +126,6 @@ pub fn capture_screen_region(x: i32, y: i32, width: i32, height: i32) -> Option<
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: width,
-                    // Negative height requests top-down DIB scanlines.
                     biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
@@ -167,9 +154,9 @@ pub fn capture_screen_region(x: i32, y: i32, width: i32, height: i32) -> Option<
             if lines > 0 {
                 let mut rgb = Vec::with_capacity(pixel_count * 3);
                 for px in bgra.chunks_exact(4) {
-                    rgb.push(px[2]); // R
-                    rgb.push(px[1]); // G
-                    rgb.push(px[0]); // B
+                    rgb.push(px[2]);
+                    rgb.push(px[1]);
+                    rgb.push(px[0]);
                 }
                 Some(CapturedFrame {
                     width: width as u32,

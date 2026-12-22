@@ -1,4 +1,4 @@
-use egui::{Pos2, Rect, Vec2};
+use egui::{Color32, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// The four playable maps in Hunt: Showdown 1896.
@@ -46,59 +46,799 @@ impl MapId {
             MapId::MammonsGulch => "玛门峡谷",
         }
     }
-
-    pub fn hotkey_label(self) -> &'static str {
-        match self {
-            MapId::StillwaterBayou => "F1",
-            MapId::LawsonDelta => "F2",
-            MapId::DeSalle => "F3",
-            MapId::MammonsGulch => "F4",
-        }
-    }
-
-    pub fn display_name(self) -> String {
-        format!("{} ({})", self.name_zh(), self.name_en())
-    }
 }
 
-/// Supported fixed point-of-interest categories.
+/// All supported Hunt: Showdown 1896 (Update 2.10) fixed POI categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MarkerKind {
     Spawn,
-    Workbench,
-    CashRegister,
+    #[serde(alias = "cache", alias = "arsenal")]
+    Armory,
+    #[serde(alias = "tower")]
+    HuntingTower,
+    #[serde(alias = "big_tower", alias = "watch_tower")]
     Watchtower,
-    Cache,
+    Workbench,
+    WildTarget,
+    Beetle,
+    EasterEgg,
+    MeleeWeapon,
+    CashRegister,
+    #[serde(alias = "xmas_tree", alias = "christmas_gift")]
+    ChristmasBox,
 }
 
 impl MarkerKind {
-    pub const ALL: [MarkerKind; 5] = [
+    pub const ALL: [MarkerKind; 11] = [
         MarkerKind::Spawn,
-        MarkerKind::Workbench,
-        MarkerKind::CashRegister,
+        MarkerKind::Armory,
+        MarkerKind::HuntingTower,
         MarkerKind::Watchtower,
-        MarkerKind::Cache,
+        MarkerKind::Workbench,
+        MarkerKind::WildTarget,
+        MarkerKind::Beetle,
+        MarkerKind::EasterEgg,
+        MarkerKind::MeleeWeapon,
+        MarkerKind::CashRegister,
+        MarkerKind::ChristmasBox,
+    ];
+
+    /// The three POI categories where Bloodline XP / Upgrade envelopes spawn reliably.
+    pub const XP_GROUP: [MarkerKind; 3] = [
+        MarkerKind::Armory,
+        MarkerKind::HuntingTower,
+        MarkerKind::Watchtower,
     ];
 
     pub fn label_zh(self) -> &'static str {
         match self {
-            MarkerKind::Spawn => "玩家出生点",
-            MarkerKind::Workbench => "工作台 / 蓝图 / 枪油",
-            MarkerKind::CashRegister => "收银机 / 金收银机",
-            MarkerKind::Watchtower => "瞭望塔 / 狩猎塔",
-            MarkerKind::Cache => "补给点 / 密闭点位",
+            MarkerKind::Spawn => "出生点",
+            MarkerKind::Armory => "军械库",
+            MarkerKind::HuntingTower => "猎塔",
+            MarkerKind::Watchtower => "瞭望塔",
+            MarkerKind::Workbench => "工作台",
+            MarkerKind::WildTarget => "野外 Boss",
+            MarkerKind::Beetle => "甲虫点",
+            MarkerKind::EasterEgg => "彩蛋",
+            MarkerKind::MeleeWeapon => "近战武器",
+            MarkerKind::CashRegister => "收银机",
+            MarkerKind::ChristmasBox => "圣诞箱",
         }
     }
 
-    pub fn short_label_zh(self) -> &'static str {
+    pub fn default_rgb(self) -> [u8; 3] {
         match self {
-            MarkerKind::Spawn => "出生点",
-            MarkerKind::Workbench => "工作台",
-            MarkerKind::CashRegister => "收银机",
-            MarkerKind::Watchtower => "瞭望塔",
-            MarkerKind::Cache => "补给/密闭",
+            MarkerKind::Spawn => [18, 18, 22],
+            MarkerKind::Armory => [124, 138, 152],
+            MarkerKind::HuntingTower => [216, 132, 54],
+            MarkerKind::Watchtower => [146, 86, 36],
+            MarkerKind::Workbench => [44, 168, 232],
+            MarkerKind::WildTarget => [194, 34, 34],
+            MarkerKind::Beetle => [184, 72, 246],
+            MarkerKind::EasterEgg => [46, 188, 78],
+            MarkerKind::MeleeWeapon => [234, 58, 92],
+            MarkerKind::CashRegister => [246, 198, 28],
+            MarkerKind::ChristmasBox => [245, 42, 42],
         }
+    }
+
+    pub fn default_visible(self) -> bool {
+        matches!(
+            self,
+            MarkerKind::Armory
+                | MarkerKind::HuntingTower
+                | MarkerKind::Watchtower
+                | MarkerKind::Workbench
+                | MarkerKind::CashRegister
+                | MarkerKind::ChristmasBox
+        )
+    }
+}
+
+/// Customizable keyboard / mouse button code mapped cleanly to Win32 VK codes and egui keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyCode {
+    Tab,
+    CapsLock,
+    Space,
+    Backquote,
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    Num0,
+    Num1,
+    Num2,
+    Num3,
+    Num4,
+    Num5,
+    Num6,
+    Num7,
+    Num8,
+    Num9,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    LeftShift,
+    RightShift,
+    LeftCtrl,
+    RightCtrl,
+    LeftAlt,
+    RightAlt,
+    Minus,
+    Equals,
+    LeftBracket,
+    RightBracket,
+    Semicolon,
+    Comma,
+    Period,
+    Slash,
+    MouseMiddle,
+    Mouse4,
+    Mouse5,
+}
+
+impl KeyCode {
+    pub const ALL: &'static [KeyCode] = &[
+        KeyCode::Tab,
+        KeyCode::CapsLock,
+        KeyCode::Space,
+        KeyCode::Backquote,
+        KeyCode::Insert,
+        KeyCode::Delete,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+        KeyCode::F1,
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F5,
+        KeyCode::F6,
+        KeyCode::F7,
+        KeyCode::F8,
+        KeyCode::F9,
+        KeyCode::F10,
+        KeyCode::F11,
+        KeyCode::F12,
+        KeyCode::A,
+        KeyCode::B,
+        KeyCode::C,
+        KeyCode::D,
+        KeyCode::E,
+        KeyCode::F,
+        KeyCode::G,
+        KeyCode::H,
+        KeyCode::I,
+        KeyCode::J,
+        KeyCode::K,
+        KeyCode::L,
+        KeyCode::M,
+        KeyCode::N,
+        KeyCode::O,
+        KeyCode::P,
+        KeyCode::Q,
+        KeyCode::R,
+        KeyCode::S,
+        KeyCode::T,
+        KeyCode::U,
+        KeyCode::V,
+        KeyCode::W,
+        KeyCode::X,
+        KeyCode::Y,
+        KeyCode::Z,
+        KeyCode::Num0,
+        KeyCode::Num1,
+        KeyCode::Num2,
+        KeyCode::Num3,
+        KeyCode::Num4,
+        KeyCode::Num5,
+        KeyCode::Num6,
+        KeyCode::Num7,
+        KeyCode::Num8,
+        KeyCode::Num9,
+        KeyCode::Numpad0,
+        KeyCode::Numpad1,
+        KeyCode::Numpad2,
+        KeyCode::Numpad3,
+        KeyCode::Numpad4,
+        KeyCode::Numpad5,
+        KeyCode::Numpad6,
+        KeyCode::Numpad7,
+        KeyCode::Numpad8,
+        KeyCode::Numpad9,
+        KeyCode::LeftShift,
+        KeyCode::RightShift,
+        KeyCode::LeftCtrl,
+        KeyCode::RightCtrl,
+        KeyCode::LeftAlt,
+        KeyCode::RightAlt,
+        KeyCode::Minus,
+        KeyCode::Equals,
+        KeyCode::LeftBracket,
+        KeyCode::RightBracket,
+        KeyCode::Semicolon,
+        KeyCode::Comma,
+        KeyCode::Period,
+        KeyCode::Slash,
+        KeyCode::MouseMiddle,
+        KeyCode::Mouse4,
+        KeyCode::Mouse5,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            KeyCode::Tab => "Tab",
+            KeyCode::CapsLock => "CapsLock",
+            KeyCode::Space => "Space",
+            KeyCode::Backquote => "`",
+            KeyCode::Insert => "Insert",
+            KeyCode::Delete => "Delete",
+            KeyCode::Home => "Home",
+            KeyCode::End => "End",
+            KeyCode::PageUp => "PageUp",
+            KeyCode::PageDown => "PageDown",
+            KeyCode::F1 => "F1",
+            KeyCode::F2 => "F2",
+            KeyCode::F3 => "F3",
+            KeyCode::F4 => "F4",
+            KeyCode::F5 => "F5",
+            KeyCode::F6 => "F6",
+            KeyCode::F7 => "F7",
+            KeyCode::F8 => "F8",
+            KeyCode::F9 => "F9",
+            KeyCode::F10 => "F10",
+            KeyCode::F11 => "F11",
+            KeyCode::F12 => "F12",
+            KeyCode::A => "A",
+            KeyCode::B => "B",
+            KeyCode::C => "C",
+            KeyCode::D => "D",
+            KeyCode::E => "E",
+            KeyCode::F => "F",
+            KeyCode::G => "G",
+            KeyCode::H => "H",
+            KeyCode::I => "I",
+            KeyCode::J => "J",
+            KeyCode::K => "K",
+            KeyCode::L => "L",
+            KeyCode::M => "M",
+            KeyCode::N => "N",
+            KeyCode::O => "O",
+            KeyCode::P => "P",
+            KeyCode::Q => "Q",
+            KeyCode::R => "R",
+            KeyCode::S => "S",
+            KeyCode::T => "T",
+            KeyCode::U => "U",
+            KeyCode::V => "V",
+            KeyCode::W => "W",
+            KeyCode::X => "X",
+            KeyCode::Y => "Y",
+            KeyCode::Z => "Z",
+            KeyCode::Num0 => "0",
+            KeyCode::Num1 => "1",
+            KeyCode::Num2 => "2",
+            KeyCode::Num3 => "3",
+            KeyCode::Num4 => "4",
+            KeyCode::Num5 => "5",
+            KeyCode::Num6 => "6",
+            KeyCode::Num7 => "7",
+            KeyCode::Num8 => "8",
+            KeyCode::Num9 => "9",
+            KeyCode::Numpad0 => "Num0",
+            KeyCode::Numpad1 => "Num1",
+            KeyCode::Numpad2 => "Num2",
+            KeyCode::Numpad3 => "Num3",
+            KeyCode::Numpad4 => "Num4",
+            KeyCode::Numpad5 => "Num5",
+            KeyCode::Numpad6 => "Num6",
+            KeyCode::Numpad7 => "Num7",
+            KeyCode::Numpad8 => "Num8",
+            KeyCode::Numpad9 => "Num9",
+            KeyCode::LeftShift => "LShift",
+            KeyCode::RightShift => "RShift",
+            KeyCode::LeftCtrl => "LCtrl",
+            KeyCode::RightCtrl => "RCtrl",
+            KeyCode::LeftAlt => "LAlt",
+            KeyCode::RightAlt => "RAlt",
+            KeyCode::Minus => "-",
+            KeyCode::Equals => "=",
+            KeyCode::LeftBracket => "[",
+            KeyCode::RightBracket => "]",
+            KeyCode::Semicolon => ";",
+            KeyCode::Comma => ",",
+            KeyCode::Period => ".",
+            KeyCode::Slash => "/",
+            KeyCode::MouseMiddle => "鼠标中键",
+            KeyCode::Mouse4 => "鼠标侧键1",
+            KeyCode::Mouse5 => "鼠标侧键2",
+        }
+    }
+
+    /// Standard Windows Virtual-Key (VK) code for Win32 GetAsyncKeyState.
+    pub fn to_vk(self) -> u16 {
+        match self {
+            KeyCode::MouseMiddle => 0x04,
+            KeyCode::Mouse4 => 0x05,
+            KeyCode::Mouse5 => 0x06,
+            KeyCode::Tab => 0x09,
+            KeyCode::CapsLock => 0x14,
+            KeyCode::Space => 0x20,
+            KeyCode::PageUp => 0x21,
+            KeyCode::PageDown => 0x22,
+            KeyCode::End => 0x23,
+            KeyCode::Home => 0x24,
+            KeyCode::Insert => 0x2D,
+            KeyCode::Delete => 0x2E,
+            KeyCode::Num0 => 0x30,
+            KeyCode::Num1 => 0x31,
+            KeyCode::Num2 => 0x32,
+            KeyCode::Num3 => 0x33,
+            KeyCode::Num4 => 0x34,
+            KeyCode::Num5 => 0x35,
+            KeyCode::Num6 => 0x36,
+            KeyCode::Num7 => 0x37,
+            KeyCode::Num8 => 0x38,
+            KeyCode::Num9 => 0x39,
+            KeyCode::A => 0x41,
+            KeyCode::B => 0x42,
+            KeyCode::C => 0x43,
+            KeyCode::D => 0x44,
+            KeyCode::E => 0x45,
+            KeyCode::F => 0x46,
+            KeyCode::G => 0x47,
+            KeyCode::H => 0x48,
+            KeyCode::I => 0x49,
+            KeyCode::J => 0x4A,
+            KeyCode::K => 0x4B,
+            KeyCode::L => 0x4C,
+            KeyCode::M => 0x4D,
+            KeyCode::N => 0x4E,
+            KeyCode::O => 0x4F,
+            KeyCode::P => 0x50,
+            KeyCode::Q => 0x51,
+            KeyCode::R => 0x52,
+            KeyCode::S => 0x53,
+            KeyCode::T => 0x54,
+            KeyCode::U => 0x55,
+            KeyCode::V => 0x56,
+            KeyCode::W => 0x57,
+            KeyCode::X => 0x58,
+            KeyCode::Y => 0x59,
+            KeyCode::Z => 0x5A,
+            KeyCode::Numpad0 => 0x60,
+            KeyCode::Numpad1 => 0x61,
+            KeyCode::Numpad2 => 0x62,
+            KeyCode::Numpad3 => 0x63,
+            KeyCode::Numpad4 => 0x64,
+            KeyCode::Numpad5 => 0x65,
+            KeyCode::Numpad6 => 0x66,
+            KeyCode::Numpad7 => 0x67,
+            KeyCode::Numpad8 => 0x68,
+            KeyCode::Numpad9 => 0x69,
+            KeyCode::F1 => 0x70,
+            KeyCode::F2 => 0x71,
+            KeyCode::F3 => 0x72,
+            KeyCode::F4 => 0x73,
+            KeyCode::F5 => 0x74,
+            KeyCode::F6 => 0x75,
+            KeyCode::F7 => 0x76,
+            KeyCode::F8 => 0x77,
+            KeyCode::F9 => 0x78,
+            KeyCode::F10 => 0x79,
+            KeyCode::F11 => 0x7A,
+            KeyCode::F12 => 0x7B,
+            KeyCode::LeftShift => 0xA0,
+            KeyCode::RightShift => 0xA1,
+            KeyCode::LeftCtrl => 0xA2,
+            KeyCode::RightCtrl => 0xA3,
+            KeyCode::LeftAlt => 0xA4,
+            KeyCode::RightAlt => 0xA5,
+            KeyCode::Semicolon => 0xBA,
+            KeyCode::Equals => 0xBB,
+            KeyCode::Comma => 0xBC,
+            KeyCode::Minus => 0xBD,
+            KeyCode::Period => 0xBE,
+            KeyCode::Slash => 0xBF,
+            KeyCode::Backquote => 0xC0,
+            KeyCode::LeftBracket => 0xDB,
+            KeyCode::RightBracket => 0xDD,
+        }
+    }
+
+    pub fn from_egui_key(key: egui::Key) -> Option<Self> {
+        use egui::Key;
+        Some(match key {
+            Key::Tab => KeyCode::Tab,
+            Key::Space => KeyCode::Space,
+            Key::Backtick => KeyCode::Backquote,
+            Key::Insert => KeyCode::Insert,
+            Key::Delete => KeyCode::Delete,
+            Key::Home => KeyCode::Home,
+            Key::End => KeyCode::End,
+            Key::PageUp => KeyCode::PageUp,
+            Key::PageDown => KeyCode::PageDown,
+            Key::F1 => KeyCode::F1,
+            Key::F2 => KeyCode::F2,
+            Key::F3 => KeyCode::F3,
+            Key::F4 => KeyCode::F4,
+            Key::F5 => KeyCode::F5,
+            Key::F6 => KeyCode::F6,
+            Key::F7 => KeyCode::F7,
+            Key::F8 => KeyCode::F8,
+            Key::F9 => KeyCode::F9,
+            Key::F10 => KeyCode::F10,
+            Key::F11 => KeyCode::F11,
+            Key::F12 => KeyCode::F12,
+            Key::A => KeyCode::A,
+            Key::B => KeyCode::B,
+            Key::C => KeyCode::C,
+            Key::D => KeyCode::D,
+            Key::E => KeyCode::E,
+            Key::F => KeyCode::F,
+            Key::G => KeyCode::G,
+            Key::H => KeyCode::H,
+            Key::I => KeyCode::I,
+            Key::J => KeyCode::J,
+            Key::K => KeyCode::K,
+            Key::L => KeyCode::L,
+            Key::M => KeyCode::M,
+            Key::N => KeyCode::N,
+            Key::O => KeyCode::O,
+            Key::P => KeyCode::P,
+            Key::Q => KeyCode::Q,
+            Key::R => KeyCode::R,
+            Key::S => KeyCode::S,
+            Key::T => KeyCode::T,
+            Key::U => KeyCode::U,
+            Key::V => KeyCode::V,
+            Key::W => KeyCode::W,
+            Key::X => KeyCode::X,
+            Key::Y => KeyCode::Y,
+            Key::Z => KeyCode::Z,
+            Key::Num0 => KeyCode::Num0,
+            Key::Num1 => KeyCode::Num1,
+            Key::Num2 => KeyCode::Num2,
+            Key::Num3 => KeyCode::Num3,
+            Key::Num4 => KeyCode::Num4,
+            Key::Num5 => KeyCode::Num5,
+            Key::Num6 => KeyCode::Num6,
+            Key::Num7 => KeyCode::Num7,
+            Key::Num8 => KeyCode::Num8,
+            Key::Num9 => KeyCode::Num9,
+            Key::Minus => KeyCode::Minus,
+            Key::Equals => KeyCode::Equals,
+            Key::OpenBracket => KeyCode::LeftBracket,
+            Key::CloseBracket => KeyCode::RightBracket,
+            Key::Semicolon => KeyCode::Semicolon,
+            Key::Comma => KeyCode::Comma,
+            Key::Period => KeyCode::Period,
+            Key::Slash => KeyCode::Slash,
+            _ => return None,
+        })
+    }
+
+    pub fn to_egui_key(self) -> Option<egui::Key> {
+        use egui::Key;
+        Some(match self {
+            KeyCode::Tab => Key::Tab,
+            KeyCode::Space => Key::Space,
+            KeyCode::Backquote => Key::Backtick,
+            KeyCode::Insert => Key::Insert,
+            KeyCode::Delete => Key::Delete,
+            KeyCode::Home => Key::Home,
+            KeyCode::End => Key::End,
+            KeyCode::PageUp => Key::PageUp,
+            KeyCode::PageDown => Key::PageDown,
+            KeyCode::F1 => Key::F1,
+            KeyCode::F2 => Key::F2,
+            KeyCode::F3 => Key::F3,
+            KeyCode::F4 => Key::F4,
+            KeyCode::F5 => Key::F5,
+            KeyCode::F6 => Key::F6,
+            KeyCode::F7 => Key::F7,
+            KeyCode::F8 => Key::F8,
+            KeyCode::F9 => Key::F9,
+            KeyCode::F10 => Key::F10,
+            KeyCode::F11 => Key::F11,
+            KeyCode::F12 => Key::F12,
+            KeyCode::A => Key::A,
+            KeyCode::B => Key::B,
+            KeyCode::C => Key::C,
+            KeyCode::D => Key::D,
+            KeyCode::E => Key::E,
+            KeyCode::F => Key::F,
+            KeyCode::G => Key::G,
+            KeyCode::H => Key::H,
+            KeyCode::I => Key::I,
+            KeyCode::J => Key::J,
+            KeyCode::K => Key::K,
+            KeyCode::L => Key::L,
+            KeyCode::M => Key::M,
+            KeyCode::N => Key::N,
+            KeyCode::O => Key::O,
+            KeyCode::P => Key::P,
+            KeyCode::Q => Key::Q,
+            KeyCode::R => Key::R,
+            KeyCode::S => Key::S,
+            KeyCode::T => Key::T,
+            KeyCode::U => Key::U,
+            KeyCode::V => Key::V,
+            KeyCode::W => Key::W,
+            KeyCode::X => Key::X,
+            KeyCode::Y => Key::Y,
+            KeyCode::Z => Key::Z,
+            KeyCode::Num0 => Key::Num0,
+            KeyCode::Num1 => Key::Num1,
+            KeyCode::Num2 => Key::Num2,
+            KeyCode::Num3 => Key::Num3,
+            KeyCode::Num4 => Key::Num4,
+            KeyCode::Num5 => Key::Num5,
+            KeyCode::Num6 => Key::Num6,
+            KeyCode::Num7 => Key::Num7,
+            KeyCode::Num8 => Key::Num8,
+            KeyCode::Num9 => Key::Num9,
+            KeyCode::Minus => Key::Minus,
+            KeyCode::Equals => Key::Equals,
+            KeyCode::LeftBracket => Key::OpenBracket,
+            KeyCode::RightBracket => Key::CloseBracket,
+            KeyCode::Semicolon => Key::Semicolon,
+            KeyCode::Comma => Key::Comma,
+            KeyCode::Period => Key::Period,
+            KeyCode::Slash => Key::Slash,
+            _ => return None,
+        })
+    }
+}
+
+/// All bindable hotkey actions shown in the Hotkeys menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HotkeyAction {
+    ShowOverlay,
+    MapStillwater,
+    MapLawson,
+    MapDeSalle,
+    MapMammons,
+    ToggleXpGroup,
+    CaptureFingerprint,
+    ToggleAutoDetect,
+    ToggleControlPanel,
+    LockOverlay,
+    ExitApp,
+}
+
+impl HotkeyAction {
+    pub const ALL: [HotkeyAction; 11] = [
+        HotkeyAction::ShowOverlay,
+        HotkeyAction::MapStillwater,
+        HotkeyAction::MapLawson,
+        HotkeyAction::MapDeSalle,
+        HotkeyAction::MapMammons,
+        HotkeyAction::ToggleXpGroup,
+        HotkeyAction::CaptureFingerprint,
+        HotkeyAction::ToggleAutoDetect,
+        HotkeyAction::ToggleControlPanel,
+        HotkeyAction::LockOverlay,
+        HotkeyAction::ExitApp,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            HotkeyAction::ShowOverlay => "显示地图覆盖层（长按/点按）",
+            HotkeyAction::MapStillwater => "切换到：静水河口",
+            HotkeyAction::MapLawson => "切换到：劳森三角洲",
+            HotkeyAction::MapDeSalle => "切换到：德萨尔",
+            HotkeyAction::MapMammons => "切换到：玛门峡谷",
+            HotkeyAction::ToggleXpGroup => "开关可刷经验点（猎塔/瞭望塔/军械库）",
+            HotkeyAction::CaptureFingerprint => "采集当前地图识图指纹",
+            HotkeyAction::ToggleAutoDetect => "开关自动识别地图",
+            HotkeyAction::ToggleControlPanel => "打开 / 隐藏控制面板（穿透切换）",
+            HotkeyAction::LockOverlay => "锁定覆盖层常显",
+            HotkeyAction::ExitApp => "退出程序",
+        }
+    }
+}
+
+/// Persistent user-customizable hotkey bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub show_overlay: KeyCode,
+    pub map_stillwater: KeyCode,
+    pub map_lawson: KeyCode,
+    pub map_desalle: KeyCode,
+    pub map_mammons: KeyCode,
+    pub toggle_xp_group: KeyCode,
+    pub capture_fingerprint: KeyCode,
+    pub toggle_auto_detect: KeyCode,
+    pub toggle_control_panel: KeyCode,
+    pub lock_overlay: KeyCode,
+    pub exit_app: KeyCode,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            show_overlay: KeyCode::Tab,
+            map_stillwater: KeyCode::F1,
+            map_lawson: KeyCode::F2,
+            map_desalle: KeyCode::F3,
+            map_mammons: KeyCode::F4,
+            toggle_xp_group: KeyCode::F5,
+            capture_fingerprint: KeyCode::F6,
+            toggle_auto_detect: KeyCode::F7,
+            toggle_control_panel: KeyCode::F8,
+            lock_overlay: KeyCode::F9,
+            exit_app: KeyCode::End,
+        }
+    }
+}
+
+impl HotkeyConfig {
+    pub fn get(&self, action: HotkeyAction) -> KeyCode {
+        match action {
+            HotkeyAction::ShowOverlay => self.show_overlay,
+            HotkeyAction::MapStillwater => self.map_stillwater,
+            HotkeyAction::MapLawson => self.map_lawson,
+            HotkeyAction::MapDeSalle => self.map_desalle,
+            HotkeyAction::MapMammons => self.map_mammons,
+            HotkeyAction::ToggleXpGroup => self.toggle_xp_group,
+            HotkeyAction::CaptureFingerprint => self.capture_fingerprint,
+            HotkeyAction::ToggleAutoDetect => self.toggle_auto_detect,
+            HotkeyAction::ToggleControlPanel => self.toggle_control_panel,
+            HotkeyAction::LockOverlay => self.lock_overlay,
+            HotkeyAction::ExitApp => self.exit_app,
+        }
+    }
+
+    pub fn set(&mut self, action: HotkeyAction, key: KeyCode) {
+        match action {
+            HotkeyAction::ShowOverlay => self.show_overlay = key,
+            HotkeyAction::MapStillwater => self.map_stillwater = key,
+            HotkeyAction::MapLawson => self.map_lawson = key,
+            HotkeyAction::MapDeSalle => self.map_desalle = key,
+            HotkeyAction::MapMammons => self.map_mammons = key,
+            HotkeyAction::ToggleXpGroup => self.toggle_xp_group = key,
+            HotkeyAction::CaptureFingerprint => self.capture_fingerprint = key,
+            HotkeyAction::ToggleAutoDetect => self.toggle_auto_detect = key,
+            HotkeyAction::ToggleControlPanel => self.toggle_control_panel = key,
+            HotkeyAction::LockOverlay => self.lock_overlay = key,
+            HotkeyAction::ExitApp => self.exit_app = key,
+        }
+    }
+
+    pub fn map_key(&self, map_id: MapId) -> KeyCode {
+        match map_id {
+            MapId::StillwaterBayou => self.map_stillwater,
+            MapId::LawsonDelta => self.map_lawson,
+            MapId::DeSalle => self.map_desalle,
+            MapId::MammonsGulch => self.map_mammons,
+        }
+    }
+}
+
+/// Per-category customizable RGB dot colors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkerColorConfig {
+    pub spawn: [u8; 3],
+    pub armory: [u8; 3],
+    pub hunting_tower: [u8; 3],
+    pub watchtower: [u8; 3],
+    pub workbench: [u8; 3],
+    pub wild_target: [u8; 3],
+    pub beetle: [u8; 3],
+    pub easter_egg: [u8; 3],
+    pub melee_weapon: [u8; 3],
+    pub cash_register: [u8; 3],
+    pub christmas_box: [u8; 3],
+}
+
+impl Default for MarkerColorConfig {
+    fn default() -> Self {
+        Self {
+            spawn: MarkerKind::Spawn.default_rgb(),
+            armory: MarkerKind::Armory.default_rgb(),
+            hunting_tower: MarkerKind::HuntingTower.default_rgb(),
+            watchtower: MarkerKind::Watchtower.default_rgb(),
+            workbench: MarkerKind::Workbench.default_rgb(),
+            wild_target: MarkerKind::WildTarget.default_rgb(),
+            beetle: MarkerKind::Beetle.default_rgb(),
+            easter_egg: MarkerKind::EasterEgg.default_rgb(),
+            melee_weapon: MarkerKind::MeleeWeapon.default_rgb(),
+            cash_register: MarkerKind::CashRegister.default_rgb(),
+            christmas_box: MarkerKind::ChristmasBox.default_rgb(),
+        }
+    }
+}
+
+impl MarkerColorConfig {
+    pub fn rgb(&self, kind: MarkerKind) -> [u8; 3] {
+        match kind {
+            MarkerKind::Spawn => self.spawn,
+            MarkerKind::Armory => self.armory,
+            MarkerKind::HuntingTower => self.hunting_tower,
+            MarkerKind::Watchtower => self.watchtower,
+            MarkerKind::Workbench => self.workbench,
+            MarkerKind::WildTarget => self.wild_target,
+            MarkerKind::Beetle => self.beetle,
+            MarkerKind::EasterEgg => self.easter_egg,
+            MarkerKind::MeleeWeapon => self.melee_weapon,
+            MarkerKind::CashRegister => self.cash_register,
+            MarkerKind::ChristmasBox => self.christmas_box,
+        }
+    }
+
+    pub fn rgb_mut(&mut self, kind: MarkerKind) -> &mut [u8; 3] {
+        match kind {
+            MarkerKind::Spawn => &mut self.spawn,
+            MarkerKind::Armory => &mut self.armory,
+            MarkerKind::HuntingTower => &mut self.hunting_tower,
+            MarkerKind::Watchtower => &mut self.watchtower,
+            MarkerKind::Workbench => &mut self.workbench,
+            MarkerKind::WildTarget => &mut self.wild_target,
+            MarkerKind::Beetle => &mut self.beetle,
+            MarkerKind::EasterEgg => &mut self.easter_egg,
+            MarkerKind::MeleeWeapon => &mut self.melee_weapon,
+            MarkerKind::CashRegister => &mut self.cash_register,
+            MarkerKind::ChristmasBox => &mut self.christmas_box,
+        }
+    }
+
+    pub fn color32(&self, kind: MarkerKind) -> Color32 {
+        let [r, g, b] = self.rgb(kind);
+        Color32::from_rgb(r, g, b)
     }
 }
 
@@ -118,7 +858,6 @@ pub struct Marker {
     pub compound: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
-    /// Optional highlight flag (e.g., Golden Cash Register candidate, Arsenal, or high-density spawn).
     #[serde(default)]
     pub priority: bool,
 }
@@ -152,6 +891,8 @@ pub struct MapData {
     #[serde(default = "default_map_version")]
     pub version: u32,
     #[serde(default)]
+    pub data_version: String,
+    #[serde(default)]
     pub compounds: Vec<Compound>,
     #[serde(default)]
     pub markers: Vec<Marker>,
@@ -160,7 +901,7 @@ pub struct MapData {
 }
 
 fn default_map_version() -> u32 {
-    1
+    2
 }
 
 /// Normalized rectangle on screen where the in-game Tab map appears.
@@ -179,7 +920,6 @@ impl Default for MapRect {
 }
 
 impl MapRect {
-    /// Approximate Hunt: Showdown 1896 Tab map bounds on a standard 16:9 screen.
     pub fn preset_16_9() -> Self {
         let height = 0.82;
         let width = height * (9.0 / 16.0);
@@ -191,7 +931,6 @@ impl MapRect {
         }
     }
 
-    /// Approximate Hunt: Showdown 1896 Tab map bounds on a 16:10 screen.
     pub fn preset_16_10() -> Self {
         let height = 0.82;
         let width = height * (10.0 / 16.0);
@@ -203,7 +942,6 @@ impl MapRect {
         }
     }
 
-    /// Approximate Hunt: Showdown 1896 Tab map bounds on a 21:9 ultrawide screen.
     pub fn preset_21_9() -> Self {
         let height = 0.82;
         let width = height * (9.0 / 21.0);
@@ -256,7 +994,6 @@ impl MapRect {
         self.y = self.y.clamp(0.0, (1.0 - self.height).max(0.0));
     }
 
-    /// Adjust width to match height in physical pixels so the map box remains a strict 1:1 square.
     pub fn enforce_square(&mut self, screen_size: Vec2) {
         if screen_size.x > 0.0 && screen_size.y > 0.0 {
             let side_px = (self.height * screen_size.y).min(screen_size.x);
@@ -284,10 +1021,16 @@ impl Default for TriggerMode {
 #[serde(default)]
 pub struct FilterConfig {
     pub spawn: bool,
-    pub workbench: bool,
-    pub cash_register: bool,
+    pub armory: bool,
+    pub hunting_tower: bool,
     pub watchtower: bool,
-    pub cache: bool,
+    pub workbench: bool,
+    pub wild_target: bool,
+    pub beetle: bool,
+    pub easter_egg: bool,
+    pub melee_weapon: bool,
+    pub cash_register: bool,
+    pub christmas_box: bool,
     pub show_labels: bool,
     pub show_compounds: bool,
     pub show_hud_badge: bool,
@@ -296,11 +1039,17 @@ pub struct FilterConfig {
 impl Default for FilterConfig {
     fn default() -> Self {
         Self {
-            spawn: true,
-            workbench: true,
-            cash_register: true,
-            watchtower: true,
-            cache: true,
+            spawn: MarkerKind::Spawn.default_visible(),
+            armory: MarkerKind::Armory.default_visible(),
+            hunting_tower: MarkerKind::HuntingTower.default_visible(),
+            watchtower: MarkerKind::Watchtower.default_visible(),
+            workbench: MarkerKind::Workbench.default_visible(),
+            wild_target: MarkerKind::WildTarget.default_visible(),
+            beetle: MarkerKind::Beetle.default_visible(),
+            easter_egg: MarkerKind::EasterEgg.default_visible(),
+            melee_weapon: MarkerKind::MeleeWeapon.default_visible(),
+            cash_register: MarkerKind::CashRegister.default_visible(),
+            christmas_box: MarkerKind::ChristmasBox.default_visible(),
             show_labels: false,
             show_compounds: false,
             show_hud_badge: true,
@@ -312,21 +1061,43 @@ impl FilterConfig {
     pub fn is_visible(&self, kind: MarkerKind) -> bool {
         match kind {
             MarkerKind::Spawn => self.spawn,
-            MarkerKind::Workbench => self.workbench,
-            MarkerKind::CashRegister => self.cash_register,
+            MarkerKind::Armory => self.armory,
+            MarkerKind::HuntingTower => self.hunting_tower,
             MarkerKind::Watchtower => self.watchtower,
-            MarkerKind::Cache => self.cache,
+            MarkerKind::Workbench => self.workbench,
+            MarkerKind::WildTarget => self.wild_target,
+            MarkerKind::Beetle => self.beetle,
+            MarkerKind::EasterEgg => self.easter_egg,
+            MarkerKind::MeleeWeapon => self.melee_weapon,
+            MarkerKind::CashRegister => self.cash_register,
+            MarkerKind::ChristmasBox => self.christmas_box,
         }
     }
 
     pub fn set_visible(&mut self, kind: MarkerKind, visible: bool) {
         match kind {
             MarkerKind::Spawn => self.spawn = visible,
-            MarkerKind::Workbench => self.workbench = visible,
-            MarkerKind::CashRegister => self.cash_register = visible,
+            MarkerKind::Armory => self.armory = visible,
+            MarkerKind::HuntingTower => self.hunting_tower = visible,
             MarkerKind::Watchtower => self.watchtower = visible,
-            MarkerKind::Cache => self.cache = visible,
+            MarkerKind::Workbench => self.workbench = visible,
+            MarkerKind::WildTarget => self.wild_target = visible,
+            MarkerKind::Beetle => self.beetle = visible,
+            MarkerKind::EasterEgg => self.easter_egg = visible,
+            MarkerKind::MeleeWeapon => self.melee_weapon = visible,
+            MarkerKind::CashRegister => self.cash_register = visible,
+            MarkerKind::ChristmasBox => self.christmas_box = visible,
         }
+    }
+
+    pub fn is_xp_group_enabled(&self) -> bool {
+        self.armory && self.hunting_tower && self.watchtower
+    }
+
+    pub fn set_xp_group(&mut self, enabled: bool) {
+        self.armory = enabled;
+        self.hunting_tower = enabled;
+        self.watchtower = enabled;
     }
 
     pub fn visible_count(&self) -> usize {
@@ -341,11 +1112,8 @@ impl FilterConfig {
 #[serde(default)]
 pub struct AutoDetectConfig {
     pub enabled: bool,
-    /// Delay after Tab is pressed before capturing the map region (lets fade-in complete).
     pub delay_ms: u64,
-    /// Minimum normalized cross-correlation score in [0.0, 1.0] to accept an auto-switch.
     pub min_confidence: f32,
-    /// Minimum milliseconds between automatic recognition runs.
     pub cooldown_ms: u64,
 }
 
@@ -367,9 +1135,13 @@ pub struct AppConfig {
     pub trigger_mode: TriggerMode,
     pub map_rect: MapRect,
     pub lock_square: bool,
-    pub icon_scale: f32,
+    /// Global dot size multiplier (e.g. 1.00 = default radius, adjustable 0.40..=3.00).
+    #[serde(alias = "icon_scale")]
+    pub dot_scale: f32,
     pub opacity: f32,
     pub filters: FilterConfig,
+    pub colors: MarkerColorConfig,
+    pub hotkeys: HotkeyConfig,
     pub auto_detect: AutoDetectConfig,
     pub custom_background_dir: String,
 }
@@ -381,9 +1153,11 @@ impl Default for AppConfig {
             trigger_mode: TriggerMode::HoldTab,
             map_rect: MapRect::default(),
             lock_square: true,
-            icon_scale: 1.0,
-            opacity: 0.92,
+            dot_scale: 1.0,
+            opacity: 0.94,
             filters: FilterConfig::default(),
+            colors: MarkerColorConfig::default(),
+            hotkeys: HotkeyConfig::default(),
             auto_detect: AutoDetectConfig::default(),
             custom_background_dir: "data/backgrounds".to_string(),
         }
@@ -419,11 +1193,21 @@ mod tests {
     }
 
     #[test]
-    fn test_filter_toggle() {
+    fn test_filter_and_xp_group() {
         let mut f = FilterConfig::default();
-        assert_eq!(f.visible_count(), 5);
-        f.set_visible(MarkerKind::CashRegister, false);
-        assert!(!f.is_visible(MarkerKind::CashRegister));
-        assert_eq!(f.visible_count(), 4);
+        assert!(f.is_xp_group_enabled());
+        assert_eq!(f.visible_count(), 6);
+        f.set_xp_group(false);
+        assert!(!f.is_xp_group_enabled());
+        assert!(!f.armory && !f.hunting_tower && !f.watchtower);
+    }
+
+    #[test]
+    fn test_hotkey_get_set_roundtrip() {
+        let mut hk = HotkeyConfig::default();
+        assert_eq!(hk.get(HotkeyAction::ShowOverlay), KeyCode::Tab);
+        hk.set(HotkeyAction::ShowOverlay, KeyCode::M);
+        assert_eq!(hk.get(HotkeyAction::ShowOverlay), KeyCode::M);
+        assert_eq!(KeyCode::M.to_vk(), 0x4D);
     }
 }

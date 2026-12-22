@@ -4,26 +4,42 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    Order, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
-    ViewportCommand,
+    Align, Align2, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily,
+    FontId, Layout, Order, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
 };
 
 use crate::detector::{
     compute_fingerprint, fingerprint_from_image_file, identify_map, DEFAULT_GRID_SIZE,
 };
-use crate::icons::{draw_marker, draw_marker_icon, kind_color};
-use crate::model::{AppConfig, MapData, MapId, Marker, MarkerKind, MapRect, TriggerMode};
-use crate::platform::{self, HotkeyTracker};
+use crate::icons::{draw_marker, draw_ui_swatch_dot};
+use crate::model::{
+    AppConfig, HotkeyAction, HotkeyConfig, KeyCode, MapData, MapId, MapRect, Marker,
+    MarkerColorConfig, MarkerKind, TriggerMode,
+};
+use crate::platform::{self, HotkeyEvents, HotkeyTracker};
 use crate::storage;
 
 pub const WINDOW_TITLE: &str = "HMap Overlay";
 
+// Sleek dark control panel palette matching the reference style
+const BG_WINDOW: Color32 = Color32::from_rgb(15, 19, 26);
+const BG_CARD: Color32 = Color32::from_rgb(22, 27, 36);
+const BG_CARD_ALT: Color32 = Color32::from_rgb(28, 34, 46);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(40, 48, 62);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(234, 239, 247);
+const TEXT_MUTED: Color32 = Color32::from_rgb(138, 150, 168);
+const ACCENT_CRIMSON: Color32 = Color32::from_rgb(220, 38, 56);
+const TOGGLE_OFF_BG: Color32 = Color32::from_rgb(46, 55, 69);
+const TOGGLE_OFF_KNOB: Color32 = Color32::from_rgb(142, 154, 172);
+const TOGGLE_ON_KNOB: Color32 = Color32::from_rgb(15, 19, 26);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditorTab {
-    General,
+enum PanelTab {
+    Points,
+    Hotkeys,
     Calibration,
-    Markers,
+    Editor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,12 +70,16 @@ pub struct HMapApp {
 
     // Runtime state
     hotkey_tracker: HotkeyTracker,
-    tab_toggled_visible: bool,
+    overlay_toggled_visible: bool,
     locked_visible: bool,
-    editor_mode: bool,
+    panel_open: bool,
     last_passthrough: Option<bool>,
     frame_count: u32,
     passthrough_reassert_frames: u8,
+
+    // Hotkey recording state
+    recording_hotkey: Option<HotkeyAction>,
+    recording_wait_release: bool,
 
     // Auto-detection & fingerprint learning
     pending_detect_at: Option<Instant>,
@@ -68,11 +88,11 @@ pub struct HMapApp {
     detection_badge: String,
     toast_message: Option<(String, Instant)>,
 
-    // Editor state
-    editor_tab: EditorTab,
+    // Control panel & editor state
+    panel_tab: PanelTab,
+    expanded_color_kind: Option<MarkerKind>,
     editor_tool: EditorTool,
     place_kind: MarkerKind,
-    place_priority: bool,
     selected_marker_idx: Option<usize>,
     dragging_marker_idx: Option<usize>,
     frame_drag: Option<(FrameDragMode, Pos2, Rect)>,
@@ -87,7 +107,7 @@ pub struct HMapApp {
 }
 
 impl HMapApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start_in_editor: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_in_panel: bool) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
         configure_visuals(&cc.egui_ctx);
 
@@ -98,28 +118,33 @@ impl HMapApp {
 
         let config = storage::load_config(&base_dir);
         let maps = storage::load_all_maps(&base_dir);
-        let initial_editor = start_in_editor || !platform::is_windows_native();
+        let initial_panel = start_in_panel || !platform::is_windows_native();
+        let panel_key = config.hotkeys.toggle_control_panel.display_name();
+        let show_key = config.hotkeys.show_overlay.display_name();
+        let exit_key = config.hotkeys.exit_app.display_name();
 
         let mut app = Self {
             base_dir,
             config,
             maps,
             hotkey_tracker: HotkeyTracker::default(),
-            tab_toggled_visible: false,
+            overlay_toggled_visible: false,
             locked_visible: false,
-            editor_mode: initial_editor,
+            panel_open: initial_panel,
             last_passthrough: None,
             frame_count: 0,
             passthrough_reassert_frames: 0,
+            recording_hotkey: None,
+            recording_wait_release: false,
             pending_detect_at: None,
             last_detect_at: None,
             pending_clean_capture: None,
-            detection_badge: "手动选择".to_string(),
+            detection_badge: "Hunt 2.10".to_string(),
             toast_message: None,
-            editor_tab: EditorTab::General,
+            panel_tab: PanelTab::Points,
+            expanded_color_kind: None,
             editor_tool: EditorTool::SelectDrag,
-            place_kind: MarkerKind::Spawn,
-            place_priority: false,
+            place_kind: MarkerKind::ChristmasBox,
             selected_marker_idx: None,
             dragging_marker_idx: None,
             frame_drag: None,
@@ -131,10 +156,14 @@ impl HMapApp {
             bg_preview_opacity: 0.72,
         };
 
-        if initial_editor {
-            app.set_toast("HMap 已启动 — 可直接校准/编辑点位，按 F8 进入游戏长按 Tab 穿透模式");
+        if initial_panel {
+            app.set_toast(format!(
+                "HMap 2.10 已启动 — 按 {panel_key} 切换游戏内长按 {show_key} 穿透覆盖模式"
+            ));
         } else {
-            app.set_toast("HMap 已启动 — 局内长按 Tab 显示点位 · 按 F8 打开设置 · 按 End 退出");
+            app.set_toast(format!(
+                "HMap 2.10 已启动 — 长按 {show_key} 显示点位 · {panel_key} 打开控制面板 · {exit_key} 退出"
+            ));
         }
         app
     }
@@ -203,7 +232,7 @@ impl HMapApp {
         }
 
         if errors.is_empty() {
-            self.set_toast("已保存配置与地图点位数据");
+            self.set_toast("已保存控制面板设置、RGB 配色、快捷键与地图点位");
         } else {
             self.set_toast(format!("保存失败: {}", errors.join("; ")));
         }
@@ -214,14 +243,15 @@ impl HMapApp {
         self.maps = storage::load_all_maps(&self.base_dir);
         self.bg_textures.clear();
         self.selected_marker_idx = None;
+        self.recording_hotkey = None;
         self.dirty_config = false;
         self.dirty_maps.clear();
-        self.set_toast("已重新加载磁盘上的配置与点位数据");
+        self.set_toast("已从磁盘重新加载配置与点位数据");
     }
 
     fn sync_passthrough(&mut self, ctx: &egui::Context) {
         self.frame_count = self.frame_count.saturating_add(1);
-        let desired_passthrough = !self.editor_mode;
+        let desired_passthrough = !self.panel_open;
 
         // Wait for the first 2 frames to present before activating Win32 WS_EX_LAYERED
         // so the window is guaranteed visible before switching into click-through mode.
@@ -243,28 +273,131 @@ impl HMapApp {
         }
     }
 
-    fn poll_keys(&mut self, ctx: &egui::Context) -> crate::platform::HotkeyEvents {
-        let mut state = platform::poll_global_keys();
-        // On non-Windows (or inside Editor Mode when window has focus), also listen to egui keys.
-        if !platform::is_windows_native() {
-            ctx.input(|i| {
-                state.tab = i.key_down(egui::Key::Tab);
-                state.f1 = i.key_down(egui::Key::F1);
-                state.f2 = i.key_down(egui::Key::F2);
-                state.f3 = i.key_down(egui::Key::F3);
-                state.f4 = i.key_down(egui::Key::F4);
-                state.f5 = i.key_down(egui::Key::F5);
-                state.f6 = i.key_down(egui::Key::F6);
-                state.f7 = i.key_down(egui::Key::F7);
-                state.f8 = i.key_down(egui::Key::F8);
-                state.f9 = i.key_down(egui::Key::F9);
-                state.end = i.key_down(egui::Key::End);
-            });
+    fn check_key_down(&self, ctx: &egui::Context, key: KeyCode) -> bool {
+        if platform::is_windows_native() {
+            platform::is_key_down(key)
+        } else {
+            key.to_egui_key()
+                .map(|ek| ctx.input(|i| i.key_down(ek)))
+                .unwrap_or(false)
         }
-        self.hotkey_tracker.update(state)
     }
 
-    fn capture_map_region_pixels(&self, ctx: &egui::Context) -> Option<crate::detector::CapturedFrame> {
+    fn poll_hotkeys(&mut self, ctx: &egui::Context) -> HotkeyEvents {
+        let hotkeys = self.config.hotkeys.clone();
+        let is_win = platform::is_windows_native();
+        self.hotkey_tracker.update(&hotkeys, |key| {
+            if is_win {
+                platform::is_key_down(key)
+            } else {
+                key.to_egui_key()
+                    .map(|ek| ctx.input(|i| i.key_down(ek)))
+                    .unwrap_or(false)
+            }
+        })
+    }
+
+    fn sync_hotkey_tracker(&mut self, ctx: &egui::Context) {
+        let hotkeys = self.config.hotkeys.clone();
+        let is_win = platform::is_windows_native();
+        self.hotkey_tracker.sync_without_firing(&hotkeys, |key| {
+            if is_win {
+                platform::is_key_down(key)
+            } else {
+                key.to_egui_key()
+                    .map(|ek| ctx.input(|i| i.key_down(ek)))
+                    .unwrap_or(false)
+            }
+        });
+    }
+
+    fn handle_hotkey_recording(&mut self, ctx: &egui::Context) -> bool {
+        let Some(action) = self.recording_hotkey else {
+            return false;
+        };
+
+        let esc_down = if platform::is_windows_native() {
+            platform::is_escape_down()
+        } else {
+            ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        };
+
+        if esc_down {
+            self.recording_hotkey = None;
+            self.recording_wait_release = false;
+            self.sync_hotkey_tracker(ctx);
+            self.set_toast("已取消快捷键录制");
+            return true;
+        }
+
+        let pressed_key = if platform::is_windows_native() {
+            platform::first_pressed_key()
+        } else {
+            ctx.input(|i| {
+                i.events.iter().find_map(|ev| match ev {
+                    egui::Event::Key {
+                        key, pressed: true, ..
+                    } => KeyCode::from_egui_key(*key),
+                    _ => None,
+                })
+            })
+        };
+
+        // Wait until user releases the button that triggered recording before capturing
+        if self.recording_wait_release {
+            if pressed_key.is_none() {
+                self.recording_wait_release = false;
+            }
+            return true;
+        }
+
+        if let Some(new_key) = pressed_key {
+            self.assign_hotkey(action, new_key);
+            self.recording_hotkey = None;
+            self.sync_hotkey_tracker(ctx);
+        }
+
+        true
+    }
+
+    fn assign_hotkey(&mut self, action: HotkeyAction, new_key: KeyCode) {
+        let old_key = self.config.hotkeys.get(action);
+        if old_key == new_key {
+            return;
+        }
+        // Swap if another action already uses `new_key` to avoid conflicting bindings.
+        let mut swapped_with: Option<HotkeyAction> = None;
+        for other in HotkeyAction::ALL {
+            if other != action && self.config.hotkeys.get(other) == new_key {
+                self.config.hotkeys.set(other, old_key);
+                swapped_with = Some(other);
+                break;
+            }
+        }
+        self.config.hotkeys.set(action, new_key);
+        self.dirty_config = true;
+
+        if let Some(other) = swapped_with {
+            self.set_toast(format!(
+                "已绑定 [{}] → {}（并与 [{}] 互换为 {}）",
+                action.label_zh(),
+                new_key.display_name(),
+                other.label_zh(),
+                old_key.display_name()
+            ));
+        } else {
+            self.set_toast(format!(
+                "已绑定 [{}] → {}",
+                action.label_zh(),
+                new_key.display_name()
+            ));
+        }
+    }
+
+    fn capture_map_region_pixels(
+        &self,
+        ctx: &egui::Context,
+    ) -> Option<crate::detector::CapturedFrame> {
         let screen_pts = ctx.screen_rect().size();
         let ppp = ctx.pixels_per_point();
         let rect_pts = self.config.map_rect.to_screen_rect(screen_pts);
@@ -305,7 +438,6 @@ impl HMapApp {
             PendingCapture::LearnFingerprint(map_id) => {
                 if let Some(map) = self.maps.get_mut(&map_id) {
                     map.fingerprints.push(sample);
-                    // Keep up to 6 recent fingerprints per map.
                     if map.fingerprints.len() > 6 {
                         map.fingerprints.remove(0);
                     }
@@ -364,8 +496,7 @@ impl HMapApp {
         let map_screen_rect = self.config.map_rect.to_screen_rect(screen_size);
         let active_id = self.config.active_map;
 
-        // Background texture preview in Editor Mode (optional offline editing support)
-        let bg_tex = if self.editor_mode && self.show_bg_preview {
+        let bg_tex = if self.panel_open && self.show_bg_preview {
             self.ensure_bg_texture(ctx, active_id)
         } else {
             None
@@ -389,21 +520,20 @@ impl HMapApp {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 tint,
             );
-        } else if self.editor_mode {
-            // Subtle dark translucent backing in editor mode so calibration bounds are crystal clear.
+        } else if self.panel_open {
             painter.rect_filled(
                 map_screen_rect,
                 CornerRadius::same(2),
-                Color32::from_rgba_unmultiplied(18, 16, 14, 72),
+                Color32::from_rgba_unmultiplied(15, 19, 26, 78),
             );
         }
 
-        // Calibration grid & compound labels
-        if self.editor_mode || self.config.filters.show_compounds {
-            let grid_alpha = if self.editor_mode { 95 } else { 45 };
+        // Calibration grid & compound names
+        if self.panel_open || self.config.filters.show_compounds {
+            let grid_alpha = if self.panel_open { 88 } else { 42 };
             let grid_stroke = Stroke::new(
                 1.0_f32,
-                Color32::from_rgba_unmultiplied(232, 200, 128, grid_alpha),
+                Color32::from_rgba_unmultiplied(220, 228, 240, grid_alpha),
             );
             for step in 1..4 {
                 let t = step as f32 / 4.0;
@@ -438,18 +568,18 @@ impl HMapApp {
                     };
                     let font = FontId::proportional(10.5);
                     let color = Color32::from_rgba_unmultiplied(
-                        245,
-                        230,
-                        196,
-                        if self.editor_mode { 205 } else { 155 },
+                        238,
+                        242,
+                        250,
+                        if self.panel_open { 200 } else { 155 },
                     );
                     painter.text(pos, Align2::CENTER_CENTER, text, font, color);
                 }
             }
         }
 
-        // Draw POI markers
-        let icon_scale = self.config.icon_scale;
+        // Render all visible POI markers as customizable solid RGB dots
+        let dot_scale = self.config.dot_scale;
         let opacity = self.config.opacity;
         let show_labels = self.config.filters.show_labels;
         let selected_idx = self.selected_marker_idx;
@@ -464,16 +594,17 @@ impl HMapApp {
                     .config
                     .map_rect
                     .norm_to_screen(marker.x, marker.y, screen_size);
-                let is_selected = self.editor_mode && selected_idx == Some(idx);
-                let is_hovered = self.editor_mode
+                let is_selected = self.panel_open && selected_idx == Some(idx);
+                let is_hovered = self.panel_open
                     && pointer_pos
-                        .map(|p| p.distance(pos) <= 14.0 * icon_scale)
+                        .map(|p| p.distance(pos) <= (8.5 * dot_scale).max(10.0))
                         .unwrap_or(false);
                 draw_marker(
                     &painter,
                     pos,
                     marker,
-                    icon_scale,
+                    &self.config.colors,
+                    dot_scale,
                     opacity,
                     show_labels || is_selected || is_hovered,
                     is_selected,
@@ -481,14 +612,12 @@ impl HMapApp {
             }
         }
 
-        // Subtle HUD status pill above the map square
-        if self.config.filters.show_hud_badge || self.editor_mode {
+        if self.config.filters.show_hud_badge || self.panel_open {
             self.draw_hud_badge(&painter, map_screen_rect);
         }
 
-        // Interactive calibration handles & marker editing overlay
-        if self.editor_mode {
-            self.draw_editor_interactions(ctx, &painter, screen_size, map_screen_rect);
+        if self.panel_open {
+            self.draw_canvas_interactions(ctx, &painter, screen_size, map_screen_rect);
         }
     }
 
@@ -504,8 +633,9 @@ impl HMapApp {
             })
             .unwrap_or(0);
 
-        let mode_str = if self.editor_mode {
-            "编辑校准模式"
+        let hk = &self.config.hotkeys;
+        let mode_str = if self.panel_open {
+            "控制面板"
         } else if self.locked_visible {
             "锁定显示"
         } else {
@@ -513,16 +643,19 @@ impl HMapApp {
         };
 
         let text = format!(
-            "HMap | [{}] {} ({}) · {} · 点位 {}  |  F1-F4 切图 · F6 采样 · F8 编辑 · F9 锁定",
-            active_id.hotkey_label(),
+            "HMap 2.10 | [{}] {} ({}) · {} · 点位 {}  |  {} 面板 · {} 采样 · {} 锁定",
+            hk.map_key(active_id).display_name(),
             active_id.name_zh(),
             active_id.name_en(),
             mode_str,
-            visible_markers
+            visible_markers,
+            hk.toggle_control_panel.display_name(),
+            hk.capture_fingerprint.display_name(),
+            hk.lock_overlay.display_name(),
         );
 
         let font = FontId::proportional(12.0);
-        let galley = painter.layout_no_wrap(text, font, Color32::from_rgb(245, 236, 214));
+        let galley = painter.layout_no_wrap(text, font, TEXT_PRIMARY);
         let pad = Vec2::new(10.0, 5.0);
         let pill_size = galley.size() + pad * 2.0;
         let top_y = (map_rect.min.y - pill_size.y - 6.0).max(6.0);
@@ -530,59 +663,66 @@ impl HMapApp {
 
         painter.rect_filled(
             pill_rect,
-            CornerRadius::same(5),
-            Color32::from_rgba_unmultiplied(16, 14, 12, 215),
+            CornerRadius::same(6),
+            Color32::from_rgba_unmultiplied(15, 19, 26, 224),
         );
         painter.rect_stroke(
             pill_rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(198, 158, 86, 190)),
+            CornerRadius::same(6),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(220, 38, 56, 175)),
             StrokeKind::Inside,
         );
         painter.galley(pill_rect.min + pad, galley, Color32::WHITE);
 
-        // Compact icon legend row along the bottom edge of the map box
+        // Compact RGB dot legend along the bottom edge of the map square
         let legend_y = (map_rect.max.y + 14.0).min(painter.clip_rect().max.y - 12.0);
-        let mut cursor_x = map_rect.min.x + 8.0;
+        let mut cursor_x = map_rect.min.x + 4.0;
+        let max_x = map_rect.max.x;
         for kind in MarkerKind::ALL {
             if !self.config.filters.is_visible(kind) {
                 continue;
             }
-            let icon_center = Pos2::new(cursor_x + 6.0, legend_y);
-            draw_marker_icon(painter, icon_center, kind, 6.5, 0.95, false, false);
             let label = painter.layout_no_wrap(
-                kind.short_label_zh().to_string(),
+                kind.label_zh().to_string(),
                 FontId::proportional(11.0),
-                Color32::from_rgb(236, 229, 212),
+                TEXT_PRIMARY,
             );
-            let text_pos = Pos2::new(cursor_x + 17.0, legend_y - label.size().y * 0.5);
+            let pill_w = label.size().x + 24.0;
+            if cursor_x + pill_w > max_x + 120.0 {
+                break;
+            }
             let bg = Rect::from_min_size(
-                Pos2::new(cursor_x - 3.0, legend_y - 10.0),
-                Vec2::new(label.size().x + 25.0, 20.0),
+                Pos2::new(cursor_x, legend_y - 10.0),
+                Vec2::new(pill_w, 20.0),
             );
             painter.rect_filled(
                 bg,
-                CornerRadius::same(4),
-                Color32::from_rgba_unmultiplied(14, 12, 10, 185),
+                CornerRadius::same(5),
+                Color32::from_rgba_unmultiplied(15, 19, 26, 205),
             );
-            draw_marker_icon(painter, icon_center, kind, 6.5, 0.95, false, false);
+            draw_ui_swatch_dot(
+                painter,
+                Pos2::new(cursor_x + 10.0, legend_y),
+                self.config.colors.rgb(kind),
+                5.0,
+            );
+            let text_pos = Pos2::new(cursor_x + 19.0, legend_y - label.size().y * 0.5);
             painter.galley(text_pos, label, Color32::WHITE);
-            cursor_x += bg.width() + 8.0;
+            cursor_x += pill_w + 6.0;
         }
     }
 
-    fn draw_editor_interactions(
+    fn draw_canvas_interactions(
         &mut self,
         ctx: &egui::Context,
         painter: &egui::Painter,
         screen_size: Vec2,
         map_rect: Rect,
     ) {
-        // Draw calibration border & corner handles
-        let border_color = if self.editor_tab == EditorTab::Calibration {
-            Color32::from_rgb(250, 204, 21)
+        let border_color = if self.panel_tab == PanelTab::Calibration {
+            ACCENT_CRIMSON
         } else {
-            Color32::from_rgba_unmultiplied(212, 175, 55, 190)
+            Color32::from_rgba_unmultiplied(220, 38, 56, 175)
         };
         painter.rect_stroke(
             map_rect,
@@ -599,32 +739,37 @@ impl HMapApp {
         ];
 
         for &(_, cpos) in &corners {
-            let hrect = Rect::from_center_size(cpos, Vec2::splat(12.0));
+            let hrect = Rect::from_center_size(cpos, Vec2::splat(11.0));
             painter.rect_filled(hrect, CornerRadius::same(2), border_color);
             painter.rect_stroke(
                 hrect,
                 CornerRadius::same(2),
-                Stroke::new(1.0_f32, Color32::BLACK),
+                Stroke::new(1.0_f32, Color32::WHITE),
                 StrokeKind::Inside,
             );
         }
 
-        // Only process canvas pointer actions if pointer is not over any egui control window.
-        if ctx.is_pointer_over_area() {
+        if ctx.is_pointer_over_area() || self.recording_hotkey.is_some() {
             return;
         }
 
-        let (pointer_pos, primary_pressed, primary_down, primary_released, secondary_pressed, shift_down) =
-            ctx.input(|i| {
-                (
-                    i.pointer.hover_pos(),
-                    i.pointer.primary_pressed(),
-                    i.pointer.primary_down(),
-                    i.pointer.primary_released(),
-                    i.pointer.secondary_pressed(),
-                    i.modifiers.shift,
-                )
-            });
+        let (
+            pointer_pos,
+            primary_pressed,
+            primary_down,
+            primary_released,
+            secondary_pressed,
+            shift_down,
+        ) = ctx.input(|i| {
+            (
+                i.pointer.hover_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.secondary_pressed(),
+                i.modifiers.shift,
+            )
+        });
 
         let Some(pos) = pointer_pos else {
             if primary_released {
@@ -688,7 +833,7 @@ impl HMapApp {
             return;
         }
 
-        // 3. Start corner resize handle drag
+        // 3. Corner handle drag
         if primary_pressed {
             for &(mode, cpos) in &corners {
                 if pos.distance(cpos) <= 12.0 {
@@ -698,8 +843,8 @@ impl HMapApp {
             }
         }
 
-        // 4. Right-click a marker to delete it (with Undo)
-        if secondary_pressed && map_rect.contains(pos) {
+        // 4. Right-click a marker to delete (in Editor tab)
+        if secondary_pressed && map_rect.contains(pos) && self.panel_tab == PanelTab::Editor {
             if let Some(hit_idx) = self.hit_test_marker(pos, screen_size) {
                 self.push_undo();
                 let active_id = self.config.active_map;
@@ -713,36 +858,31 @@ impl HMapApp {
             return;
         }
 
-        // 5. Left-click inside map rect
+        // 5. Left-click inside map frame
         if primary_pressed && map_rect.contains(pos) {
-            // Calibration tab: drag anywhere inside the box to move the frame smoothly
-            if self.editor_tab == EditorTab::Calibration && !shift_down {
+            if self.panel_tab == PanelTab::Calibration && !shift_down {
                 self.frame_drag = Some((FrameDragMode::Move, pos, map_rect));
                 return;
             }
 
-            let placing = self.editor_tool == EditorTool::PlaceMarker || shift_down;
+            let placing =
+                (self.panel_tab == PanelTab::Editor && self.editor_tool == EditorTool::PlaceMarker)
+                    || shift_down;
             if placing {
                 let (nx, ny) = self.config.map_rect.screen_to_norm(pos, screen_size);
                 let compound = self.nearest_compound_name(nx, ny);
                 self.push_undo();
                 let active_id = self.config.active_map;
                 let kind = self.place_kind;
-                let priority = self.place_priority;
                 if let Some(map) = self.maps.get_mut(&active_id) {
                     let id = storage::next_marker_id(map, kind);
-                    let label = match (&compound, priority, kind) {
-                        (Some(c), true, MarkerKind::CashRegister) => {
-                            format!("{} 金收银机", c.split(" / ").next().unwrap_or(c))
-                        }
-                        (Some(c), _, _) => {
-                            format!(
-                                "{} {}",
-                                c.split(" / ").next().unwrap_or(c),
-                                kind.short_label_zh()
-                            )
-                        }
-                        (None, _, _) => kind.short_label_zh().to_string(),
+                    let label = match &compound {
+                        Some(c) => format!(
+                            "{} {}",
+                            c.split(" / ").next().unwrap_or(c),
+                            kind.label_zh()
+                        ),
+                        None => kind.label_zh().to_string(),
                     };
                     map.markers.push(Marker {
                         id,
@@ -752,7 +892,7 @@ impl HMapApp {
                         label,
                         compound,
                         note: None,
-                        priority,
+                        priority: false,
                     });
                     self.selected_marker_idx = Some(map.markers.len() - 1);
                     self.dirty_maps.insert(active_id, true);
@@ -760,14 +900,12 @@ impl HMapApp {
                 return;
             }
 
-            // Select or start dragging an existing marker
             if let Some(hit_idx) = self.hit_test_marker(pos, screen_size) {
                 self.push_undo();
                 self.selected_marker_idx = Some(hit_idx);
                 self.dragging_marker_idx = Some(hit_idx);
-                self.editor_tab = EditorTab::Markers;
+                self.panel_tab = PanelTab::Editor;
             } else {
-                // Drag near border edge to move frame even from other tabs
                 let inner = map_rect.shrink(14.0);
                 if !inner.contains(pos) {
                     self.frame_drag = Some((FrameDragMode::Move, pos, map_rect));
@@ -780,7 +918,7 @@ impl HMapApp {
 
     fn hit_test_marker(&self, pos: Pos2, screen_size: Vec2) -> Option<usize> {
         let map = self.active_map_data()?;
-        let hit_radius = 15.0 * self.config.icon_scale.clamp(0.7, 1.8);
+        let hit_radius = (9.5 * self.config.dot_scale).clamp(10.0, 22.0);
         let mut best: Option<(usize, f32)> = None;
         for (idx, m) in map.markers.iter().enumerate() {
             if !self.config.filters.is_visible(m.kind) {
@@ -795,72 +933,164 @@ impl HMapApp {
         best.map(|b| b.0)
     }
 
-    fn draw_editor_panel(&mut self, ctx: &egui::Context) {
+    fn draw_control_panel(&mut self, ctx: &egui::Context) {
         let screen_size = ctx.screen_rect().size();
         let mut should_exit = false;
 
-        egui::Window::new("HMap · 猎杀对决地图校准与点位编辑器")
-            .default_pos(Pos2::new(24.0, 24.0))
-            .default_width(345.0)
+        egui::Window::new("HMap 2.10 · 猎杀对决战术地图控制面板")
+            .default_pos(Pos2::new(20.0, 20.0))
+            .default_width(390.0)
+            .min_width(360.0)
+            .max_height((screen_size.y - 40.0).max(460.0))
             .resizable(true)
             .collapsible(true)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(BG_WINDOW)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12)),
+            )
             .show(ctx, |ui| {
-                // Top map switcher bar
+                // 1. Unified map switcher strip
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     for map_id in MapId::ALL {
                         let selected = self.config.active_map == map_id;
-                        let label = format!("{} {}", map_id.hotkey_label(), map_id.name_zh());
-                        if ui.selectable_label(selected, label).clicked() {
+                        let key_name = self.config.hotkeys.map_key(map_id).display_name();
+                        let btn = egui::Button::new(
+                            RichText::new(format!("[{}] {}", key_name, map_id.name_zh()))
+                                .size(12.0)
+                                .color(if selected { Color32::WHITE } else { TEXT_PRIMARY }),
+                        )
+                        .fill(if selected { ACCENT_CRIMSON } else { BG_CARD_ALT })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if selected { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                        ))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add(btn).clicked() {
                             self.switch_map(map_id, "手动切换");
                         }
                     }
                 });
 
+                ui.add_space(8.0);
+
+                // 2. Unified top navigation tabs inside this single control panel
+                egui::Frame::NONE
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.columns(4, |cols| {
+                            let tabs = [
+                                (PanelTab::Points, "点位控制"),
+                                (PanelTab::Hotkeys, "快捷键"),
+                                (PanelTab::Calibration, "位置校准"),
+                                (PanelTab::Editor, "点位编辑"),
+                            ];
+                            for (i, (tab, title)) in tabs.into_iter().enumerate() {
+                                let active = self.panel_tab == tab;
+                                let btn = egui::Button::new(
+                                    RichText::new(title)
+                                        .size(12.5)
+                                        .color(if active { Color32::WHITE } else { TEXT_MUTED }),
+                                )
+                                .fill(if active {
+                                    BG_CARD_ALT
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(if active {
+                                    Stroke::new(1.0_f32, ACCENT_CRIMSON)
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .corner_radius(CornerRadius::same(6))
+                                .min_size(Vec2::new(cols[i].available_width(), 26.0));
+                                if cols[i].add(btn).clicked() {
+                                    self.panel_tab = tab;
+                                    if tab != PanelTab::Hotkeys {
+                                        self.recording_hotkey = None;
+                                    }
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(10.0);
+
+                // 3. Main scrollable tab body
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height((screen_size.y - 220.0).max(280.0))
+                    .show(ui, |ui| match self.panel_tab {
+                        PanelTab::Points => self.ui_tab_points(ui),
+                        PanelTab::Hotkeys => self.ui_tab_hotkeys(ui),
+                        PanelTab::Calibration => self.ui_tab_calibration(ui, screen_size),
+                        PanelTab::Editor => self.ui_tab_editor(ui),
+                    });
+
+                ui.add_space(8.0);
                 ui.separator();
+                ui.add_space(6.0);
 
-                // Editor tab strip
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.editor_tab, EditorTab::General, "总览与筛选");
-                    ui.selectable_value(&mut self.editor_tab, EditorTab::Calibration, "位置校准");
-                    ui.selectable_value(&mut self.editor_tab, EditorTab::Markers, "点位编辑");
-                });
+                // 4. Unified footer actions
+                let has_unsaved = self.dirty_config || self.dirty_maps.values().any(|&d| d);
+                let panel_key = self.config.hotkeys.toggle_control_panel.display_name();
+                let exit_key = self.config.hotkeys.exit_app.display_name();
+                let show_key = self.config.hotkeys.show_overlay.display_name();
 
-                ui.separator();
-
-                match self.editor_tab {
-                    EditorTab::General => self.ui_tab_general(ui),
-                    EditorTab::Calibration => self.ui_tab_calibration(ui, screen_size),
-                    EditorTab::Markers => self.ui_tab_markers(ui),
-                }
-
-                ui.separator();
-
-                // Bottom persistence & mode controls
-                let has_unsaved =
-                    self.dirty_config || self.dirty_maps.values().any(|&d| d);
                 ui.horizontal_wrapped(|ui| {
-                    let save_label = if has_unsaved {
-                        "💾 保存修改 *"
-                    } else {
-                        "💾 保存配置与点位"
-                    };
-                    if ui.button(save_label).clicked() {
+                    let save_text = if has_unsaved { "保存修改 *" } else { "保存配置" };
+                    let save_btn = egui::Button::new(
+                        RichText::new(save_text).color(Color32::WHITE),
+                    )
+                    .fill(if has_unsaved { ACCENT_CRIMSON } else { BG_CARD_ALT })
+                    .corner_radius(CornerRadius::same(6));
+                    if ui.add(save_btn).clicked() {
                         self.save_all();
                     }
-                    if ui.button("🔄 重载").clicked() {
+
+                    if ui
+                        .add(
+                            egui::Button::new("重载")
+                                .fill(BG_CARD_ALT)
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
                         self.reload_all();
                     }
-                    if ui.button("🎮 返回穿透覆盖 (F8)").clicked() {
-                        self.editor_mode = false;
-                        self.set_toast("已进入游戏穿透覆盖模式 — 按住 Tab 显示地图标记");
+
+                    if ui
+                        .add(
+                            egui::Button::new(format!("进入游戏穿透 ({panel_key})"))
+                                .fill(BG_CARD_ALT)
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        self.recording_hotkey = None;
+                        self.panel_open = false;
+                        self.set_toast(format!(
+                            "已进入游戏穿透覆盖模式 — 按住 {show_key} 显示点位 · 按 {panel_key} 重新呼出面板"
+                        ));
                     }
-                    if ui.button("✖ 退出 (End)").clicked() {
+
+                    if ui
+                        .add(
+                            egui::Button::new(format!("退出 ({exit_key})"))
+                                .fill(BG_CARD_ALT)
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
                         should_exit = true;
                     }
                 });
-
-                ui.add_space(4.0);
-                ui.small("提示：游戏请使用「无边框窗口化」。纯外部置顶透明窗口，不读取内存/不注入 DLL。");
             });
 
         if should_exit {
@@ -868,363 +1098,764 @@ impl HMapApp {
         }
     }
 
-    fn ui_tab_general(&mut self, ui: &mut egui::Ui) {
-        ui.label("触发方式");
+    fn ui_tab_points(&mut self, ui: &mut Ui) {
+        // Unified dot size row matching the reference screenshot:
+        // 点位大小  [ - ]  [ 1.35 ]  [ + ]  全局缩放
         ui.horizontal(|ui| {
-            if ui
-                .radio_value(
-                    &mut self.config.trigger_mode,
-                    TriggerMode::HoldTab,
-                    "长按 Tab 显示（默认）",
-                )
-                .changed()
-            {
-                self.dirty_config = true;
-            }
-            if ui
-                .radio_value(
-                    &mut self.config.trigger_mode,
-                    TriggerMode::ToggleTab,
-                    "点按 Tab 切换",
-                )
-                .changed()
-            {
-                self.dirty_config = true;
-            }
-        });
+            ui.label(RichText::new("点位大小").color(TEXT_MUTED).size(13.0));
+            ui.add_space(4.0);
 
-        ui.add_space(6.0);
-        ui.label("点位图标筛选");
-        for kind in MarkerKind::ALL {
-            let mut visible = self.config.filters.is_visible(kind);
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                draw_marker_icon(ui.painter(), rect.center(), kind, 7.0, 1.0, false, false);
-                if ui.checkbox(&mut visible, kind.label_zh()).changed() {
-                    self.config.filters.set_visible(kind, visible);
+            let minus_btn = egui::Button::new(RichText::new("－").size(14.0).color(TEXT_PRIMARY))
+                .fill(BG_CARD_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(6))
+                .min_size(Vec2::new(30.0, 28.0));
+            if ui.add(minus_btn).clicked() {
+                self.config.dot_scale = (self.config.dot_scale - 0.05).clamp(0.4, 3.0);
+                self.dirty_config = true;
+            }
+
+            let val_frame = egui::Frame::NONE
+                .fill(BG_CARD_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(10, 5));
+            val_frame.show(ui, |ui| {
+                let mut scale = self.config.dot_scale;
+                let resp = ui.add(
+                    egui::DragValue::new(&mut scale)
+                        .speed(0.02)
+                        .range(0.40..=3.00)
+                        .fixed_decimals(2),
+                );
+                if resp.changed() {
+                    self.config.dot_scale = scale;
                     self.dirty_config = true;
                 }
             });
-        }
 
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(&mut self.config.filters.show_labels, "常驻文字标签")
-                .changed()
-            {
+            let plus_btn = egui::Button::new(RichText::new("＋").size(14.0).color(TEXT_PRIMARY))
+                .fill(BG_CARD_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(6))
+                .min_size(Vec2::new(30.0, 28.0));
+            if ui.add(plus_btn).clicked() {
+                self.config.dot_scale = (self.config.dot_scale + 0.05).clamp(0.4, 3.0);
                 self.dirty_config = true;
             }
-            if ui
-                .checkbox(&mut self.config.filters.show_compounds, "显示据点名称")
-                .changed()
-            {
-                self.dirty_config = true;
-            }
-            if ui
-                .checkbox(&mut self.config.filters.show_hud_badge, "顶部状态条")
-                .changed()
-            {
-                self.dirty_config = true;
-            }
+
+            ui.add_space(4.0);
+            ui.label(RichText::new("全局缩放").color(TEXT_MUTED).size(12.0));
         });
 
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("图标大小");
-            if ui
-                .add(egui::Slider::new(&mut self.config.icon_scale, 0.6..=2.0).fixed_decimals(2))
-                .changed()
-            {
-                self.dirty_config = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("透明度  ");
-            if ui
-                .add(egui::Slider::new(&mut self.config.opacity, 0.25..=1.0).fixed_decimals(2))
-                .changed()
-            {
-                self.dirty_config = true;
-            }
-        });
+        ui.add_space(8.0);
 
-        ui.separator();
-        ui.label("自动识别当前地图（轻量画面指纹匹配）");
-        if ui
-            .checkbox(
-                &mut self.config.auto_detect.enabled,
-                "启用长按 Tab 自动识别 (F7 开关)",
-            )
-            .changed()
-        {
-            self.dirty_config = true;
-        }
-        ui.horizontal(|ui| {
-            ui.label("置信度阈值");
-            if ui
-                .add(
-                    egui::Slider::new(&mut self.config.auto_detect.min_confidence, 0.55..=0.95)
-                        .fixed_decimals(2),
-                )
-                .changed()
-            {
-                self.dirty_config = true;
-            }
-        });
-
-        let active_id = self.config.active_map;
-        let fp_count = self
-            .maps
-            .get(&active_id)
-            .map(|m| m.fingerprints.len())
-            .unwrap_or(0);
-        ui.small(format!(
-            "当前地图 [{}] 已存指纹样本: {} 份（局内按住 Tab 时按 F6 即可一键采样）",
-            active_id.name_zh(),
-            fp_count
-        ));
-
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("📷 立即采集屏幕指纹").clicked() {
-                // Hide overlay/editor for 2 frames so the captured map image is pristine.
-                self.pending_clean_capture = Some((2, PendingCapture::LearnFingerprint(active_id)));
-            }
-            if ui.button("🖼 从参考底图生成指纹").clicked() {
-                if let Some(path) = storage::find_background_image(
-                    &self.base_dir,
-                    &self.config.custom_background_dir,
-                    active_id,
-                ) {
-                    match fingerprint_from_image_file(&path, "参考底图生成") {
-                        Ok(fp) => {
-                            if let Some(map) = self.maps.get_mut(&active_id) {
-                                map.fingerprints.push(fp);
-                                self.dirty_maps.insert(active_id, true);
-                                self.set_toast(format!(
-                                    "已从 {} 生成 [{}] 地图指纹",
-                                    path.file_name().unwrap_or_default().to_string_lossy(),
-                                    active_id.name_zh()
-                                ));
-                            }
-                        }
-                        Err(err) => self.set_toast(format!("读取底图失败: {err}")),
+        // Compact opacity & trigger mode card
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                let show_key = self.config.hotkeys.show_overlay.display_name();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("触发方式").color(TEXT_MUTED).size(12.0));
+                    if ui
+                        .radio_value(
+                            &mut self.config.trigger_mode,
+                            TriggerMode::HoldTab,
+                            format!("长按 {show_key}"),
+                        )
+                        .changed()
+                    {
+                        self.dirty_config = true;
                     }
-                } else {
-                    self.set_toast(format!(
-                        "未找到 data/backgrounds/{}.png（或 .jpg/.webp）",
-                        active_id.slug()
-                    ));
-                }
-            }
-            if fp_count > 0 && ui.button("清空样本").clicked() {
-                if let Some(map) = self.maps.get_mut(&active_id) {
-                    map.fingerprints.clear();
-                    self.dirty_maps.insert(active_id, true);
-                    self.set_toast("已清空当前地图的自动识别样本");
-                }
-            }
-        });
-    }
-
-    fn ui_tab_calibration(&mut self, ui: &mut egui::Ui, screen_size: Vec2) {
-        ui.small("提示：可直接拖拽地图黄色方框移动位置，拖拽四个角点缩放大小，对准游戏内 Tab 地图边缘即可。");
-        ui.add_space(4.0);
-
-        ui.label("快速比例预设");
-        ui.horizontal(|ui| {
-            if ui.button("16:9 标准").clicked() {
-                self.config.map_rect = MapRect::preset_16_9();
-                self.dirty_config = true;
-            }
-            if ui.button("16:10").clicked() {
-                self.config.map_rect = MapRect::preset_16_10();
-                self.dirty_config = true;
-            }
-            if ui.button("21:9 带鱼屏").clicked() {
-                self.config.map_rect = MapRect::preset_21_9();
-                self.dirty_config = true;
-            }
-        });
-
-        if ui
-            .checkbox(&mut self.config.lock_square, "锁定 1:1 正方形地图框")
-            .changed()
-        {
-            if self.config.lock_square {
-                self.config.map_rect.enforce_square(screen_size);
-            }
-            self.dirty_config = true;
-        }
-
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.label("左偏移 X");
-            changed |= ui
-                .add(egui::Slider::new(&mut self.config.map_rect.x, 0.0..=0.8).fixed_decimals(4))
-                .changed();
-        });
-        ui.horizontal(|ui| {
-            ui.label("上偏移 Y");
-            changed |= ui
-                .add(egui::Slider::new(&mut self.config.map_rect.y, 0.0..=0.8).fixed_decimals(4))
-                .changed();
-        });
-        ui.horizontal(|ui| {
-            ui.label("宽度 W  ");
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut self.config.map_rect.width, 0.15..=1.0)
-                        .fixed_decimals(4),
-                )
-                .changed();
-        });
-        ui.horizontal(|ui| {
-            ui.label("高度 H  ");
-            let h_changed = ui
-                .add(
-                    egui::Slider::new(&mut self.config.map_rect.height, 0.15..=1.0)
-                        .fixed_decimals(4),
-                )
-                .changed();
-            if h_changed {
-                if self.config.lock_square {
-                    self.config.map_rect.enforce_square(screen_size);
-                }
-                changed = true;
-            }
-        });
-
-        if changed {
-            self.config.map_rect.clamp();
-            self.dirty_config = true;
-        }
-
-        ui.separator();
-        ui.label("离线参考底图预览（可选）");
-        ui.small(format!(
-            "将截图放入 data/backgrounds/{}.png 后可离线精准打点",
-            self.config.active_map.slug()
-        ));
-        ui.checkbox(&mut self.show_bg_preview, "编辑模式显示参考底图");
-        if self.show_bg_preview {
-            ui.horizontal(|ui| {
-                ui.label("底图透明度");
-                ui.add(egui::Slider::new(&mut self.bg_preview_opacity, 0.15..=1.0));
+                    if ui
+                        .radio_value(
+                            &mut self.config.trigger_mode,
+                            TriggerMode::ToggleTab,
+                            format!("点按 {show_key}"),
+                        )
+                        .changed()
+                    {
+                        self.dirty_config = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("透明度   ").color(TEXT_MUTED).size(12.0));
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.config.opacity, 0.25..=1.0)
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        self.dirty_config = true;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(&mut self.config.filters.show_compounds, "据点名称")
+                        .changed()
+                    {
+                        self.dirty_config = true;
+                    }
+                    if ui
+                        .checkbox(&mut self.config.filters.show_labels, "点位文字")
+                        .changed()
+                    {
+                        self.dirty_config = true;
+                    }
+                    if ui
+                        .checkbox(&mut self.config.filters.show_hud_badge, "顶部状态栏")
+                        .changed()
+                    {
+                        self.dirty_config = true;
+                    }
+                });
             });
+
+        ui.add_space(10.0);
+
+        // Category section header (matching screenshot: "点位类别" ... "12 类")
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("点位类别").color(TEXT_PRIMARY).strong().size(13.5));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{} 类", MarkerKind::ALL.len() + 1))
+                        .color(TEXT_MUTED)
+                        .size(12.0),
+                );
+                if ui.small_button("全关").clicked() {
+                    for kind in MarkerKind::ALL {
+                        self.config.filters.set_visible(kind, false);
+                    }
+                    self.dirty_config = true;
+                }
+                if ui.small_button("重置RGB").clicked() {
+                    self.config.colors = MarkerColorConfig::default();
+                    self.dirty_config = true;
+                    self.set_toast("已恢复全部点位默认 RGB 颜色");
+                }
+            });
+        });
+
+        ui.add_space(5.0);
+
+        // Count markers per kind on active map
+        let mut counts: HashMap<MarkerKind, usize> = HashMap::new();
+        if let Some(map) = self.active_map_data() {
+            for m in &map.markers {
+                *counts.entry(m.kind).or_insert(0) += 1;
+            }
         }
-        if ui.button("刷新底图缓存").clicked() {
-            self.bg_textures.clear();
-        }
+
+        // Unified dark rounded card with capsule slider switches + clickable RGB color dots
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                // Row 0: Convenience master switch for XP envelope spots (猎塔/瞭望塔/军械库)
+                let mut xp_on = self.config.filters.is_xp_group_enabled();
+                let xp_count = counts.get(&MarkerKind::Armory).copied().unwrap_or(0)
+                    + counts.get(&MarkerKind::HuntingTower).copied().unwrap_or(0)
+                    + counts.get(&MarkerKind::Watchtower).copied().unwrap_or(0);
+                ui.horizontal(|ui| {
+                    if toggle_switch(ui, &mut xp_on).changed() {
+                        self.config.filters.set_xp_group(xp_on);
+                        self.dirty_config = true;
+                    }
+                    ui.add_space(4.0);
+                    let (swatch_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    draw_ui_swatch_dot(ui.painter(), swatch_rect.center(), [250, 208, 72], 7.0);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("可刷经验点（猎塔/瞭望塔/军械库）")
+                            .color(if xp_on { TEXT_PRIMARY } else { TEXT_MUTED })
+                            .size(13.0),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{xp_count}"))
+                                .color(TEXT_MUTED)
+                                .size(11.5),
+                        );
+                    });
+                });
+
+                // Rows 1..11: Each real MarkerKind with toggle slider + solid RGB dot + inline RGB editor
+                for kind in MarkerKind::ALL {
+                    draw_row_divider(ui);
+
+                    let mut on = self.config.filters.is_visible(kind);
+                    let rgb = self.config.colors.rgb(kind);
+                    let count = counts.get(&kind).copied().unwrap_or(0);
+                    let is_expanded = self.expanded_color_kind == Some(kind);
+
+                    ui.horizontal(|ui| {
+                        if toggle_switch(ui, &mut on).changed() {
+                            self.config.filters.set_visible(kind, on);
+                            self.dirty_config = true;
+                        }
+                        ui.add_space(4.0);
+
+                        // Clickable solid color dot to expand/collapse RGB sliders
+                        let (swatch_rect, swatch_resp) =
+                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                        draw_ui_swatch_dot(ui.painter(), swatch_rect.center(), rgb, 7.2);
+                        if swatch_resp
+                            .on_hover_text("点击调节该类别的 RGB 颜色")
+                            .clicked()
+                        {
+                            self.expanded_color_kind = if is_expanded { None } else { Some(kind) };
+                        }
+
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(kind.label_zh())
+                                .color(if on { TEXT_PRIMARY } else { TEXT_MUTED })
+                                .size(13.0),
+                        );
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let rgb_btn = egui::Button::new(
+                                RichText::new(if is_expanded { "收起" } else { "RGB" })
+                                    .size(11.0)
+                                    .color(if is_expanded {
+                                        Color32::WHITE
+                                    } else {
+                                        TEXT_MUTED
+                                    }),
+                            )
+                            .fill(if is_expanded {
+                                ACCENT_CRIMSON
+                            } else {
+                                BG_CARD_ALT
+                            })
+                            .corner_radius(CornerRadius::same(4))
+                            .min_size(Vec2::new(38.0, 20.0));
+                            if ui.add(rgb_btn).clicked() {
+                                self.expanded_color_kind =
+                                    if is_expanded { None } else { Some(kind) };
+                            }
+                            ui.label(
+                                RichText::new(format!("{count}"))
+                                    .color(TEXT_MUTED)
+                                    .size(11.5),
+                            );
+                        });
+                    });
+
+                    // Inline RGB color picker drawer when expanded
+                    if self.expanded_color_kind == Some(kind) {
+                        ui.add_space(4.0);
+                        egui::Frame::NONE
+                            .fill(BG_CARD_ALT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                let rgb_mut = self.config.colors.rgb_mut(kind);
+                                let mut r = rgb_mut[0];
+                                let mut g = rgb_mut[1];
+                                let mut b = rgb_mut[2];
+                                let mut changed = false;
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("R")
+                                            .color(Color32::from_rgb(248, 113, 113))
+                                            .strong(),
+                                    );
+                                    changed |= ui
+                                        .add(egui::Slider::new(&mut r, 0..=255).integer())
+                                        .changed();
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("G")
+                                            .color(Color32::from_rgb(74, 222, 128))
+                                            .strong(),
+                                    );
+                                    changed |= ui
+                                        .add(egui::Slider::new(&mut g, 0..=255).integer())
+                                        .changed();
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("B")
+                                            .color(Color32::from_rgb(96, 165, 250))
+                                            .strong(),
+                                    );
+                                    changed |= ui
+                                        .add(egui::Slider::new(&mut b, 0..=255).integer())
+                                        .changed();
+                                });
+
+                                if changed {
+                                    *rgb_mut = [r, g, b];
+                                    self.dirty_config = true;
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "#{:02X}{:02X}{:02X}  ({}, {}, {})",
+                                            r, g, b, r, g, b
+                                        ))
+                                        .color(TEXT_MUTED)
+                                        .monospace()
+                                        .size(11.5),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("恢复默认色").clicked() {
+                                            *self.config.colors.rgb_mut(kind) = kind.default_rgb();
+                                            self.dirty_config = true;
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                }
+            });
     }
 
-    fn ui_tab_markers(&mut self, ui: &mut egui::Ui) {
+    fn ui_tab_hotkeys(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("自定义快捷键").color(TEXT_PRIMARY).strong().size(13.5));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("恢复默认快捷键").clicked() {
+                    self.config.hotkeys = HotkeyConfig::default();
+                    self.recording_hotkey = None;
+                    self.dirty_config = true;
+                    self.set_toast("已恢复全部默认快捷键");
+                }
+            });
+        });
+        ui.label(
+            RichText::new("点击右侧按键按钮即可直接按键录制（支持键盘及鼠标侧键），按 Esc 取消录制。")
+                .color(TEXT_MUTED)
+                .size(11.5),
+        );
+        ui.add_space(6.0);
+
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                for (i, action) in HotkeyAction::ALL.into_iter().enumerate() {
+                    if i > 0 {
+                        draw_row_divider(ui);
+                    }
+                    let current = self.config.hotkeys.get(action);
+                    let is_recording = self.recording_hotkey == Some(action);
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(action.label_zh())
+                                .color(TEXT_PRIMARY)
+                                .size(12.5),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // Backup dropdown picker
+                            egui::ComboBox::from_id_salt(("hk_combo", i))
+                                .width(22.0)
+                                .selected_text("")
+                                .show_ui(ui, |ui| {
+                                    for &k in KeyCode::ALL {
+                                        if ui
+                                            .selectable_label(current == k, k.display_name())
+                                            .clicked()
+                                        {
+                                            self.recording_hotkey = None;
+                                            self.assign_hotkey(action, k);
+                                        }
+                                    }
+                                });
+
+                            let btn_label = if is_recording {
+                                "请按键... (Esc)".to_string()
+                            } else {
+                                current.display_name().to_string()
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(btn_label)
+                                    .size(12.0)
+                                    .color(if is_recording {
+                                        Color32::WHITE
+                                    } else {
+                                        TEXT_PRIMARY
+                                    }),
+                            )
+                            .fill(if is_recording {
+                                ACCENT_CRIMSON
+                            } else {
+                                BG_CARD_ALT
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if is_recording {
+                                    ACCENT_CRIMSON
+                                } else {
+                                    BORDER_SUBTLE
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(Vec2::new(92.0, 24.0));
+
+                            if ui.add(btn).clicked() {
+                                if is_recording {
+                                    self.recording_hotkey = None;
+                                    self.recording_wait_release = false;
+                                } else {
+                                    self.recording_hotkey = Some(action);
+                                    self.recording_wait_release = true;
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+    }
+
+    fn ui_tab_calibration(&mut self, ui: &mut Ui, screen_size: Vec2) {
+        ui.label(
+            RichText::new("可直接拖拽屏幕上红色地图框与四个角点，将 16 个据点网格对准游戏内 Tab 地图。")
+                .color(TEXT_MUTED)
+                .size(11.5),
+        );
+        ui.add_space(6.0);
+
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(RichText::new("屏幕比例预设").color(TEXT_PRIMARY).strong());
+                ui.horizontal(|ui| {
+                    if ui.button("16:9 标准").clicked() {
+                        self.config.map_rect = MapRect::preset_16_9();
+                        self.dirty_config = true;
+                    }
+                    if ui.button("16:10").clicked() {
+                        self.config.map_rect = MapRect::preset_16_10();
+                        self.dirty_config = true;
+                    }
+                    if ui.button("21:9 带鱼屏").clicked() {
+                        self.config.map_rect = MapRect::preset_21_9();
+                        self.dirty_config = true;
+                    }
+                });
+
+                if ui
+                    .checkbox(&mut self.config.lock_square, "锁定 1:1 正方形地图框")
+                    .changed()
+                {
+                    if self.config.lock_square {
+                        self.config.map_rect.enforce_square(screen_size);
+                    }
+                    self.dirty_config = true;
+                }
+
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label("左偏移 X");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.config.map_rect.x, 0.0..=0.8)
+                                .fixed_decimals(4),
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("上偏移 Y");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.config.map_rect.y, 0.0..=0.8)
+                                .fixed_decimals(4),
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("宽度 W  ");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.config.map_rect.width, 0.15..=1.0)
+                                .fixed_decimals(4),
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("高度 H  ");
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.config.map_rect.height, 0.15..=1.0)
+                                .fixed_decimals(4),
+                        )
+                        .changed()
+                    {
+                        if self.config.lock_square {
+                            self.config.map_rect.enforce_square(screen_size);
+                        }
+                        changed = true;
+                    }
+                });
+                if changed {
+                    self.config.map_rect.clamp();
+                    self.dirty_config = true;
+                }
+            });
+
+        ui.add_space(8.0);
+
+        // Auto-detection card
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if toggle_switch(ui, &mut self.config.auto_detect.enabled).changed() {
+                        self.dirty_config = true;
+                    }
+                    ui.label(
+                        RichText::new("长按地图键自动识别当前地图")
+                            .color(TEXT_PRIMARY)
+                            .strong(),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("匹配阈值").color(TEXT_MUTED));
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.config.auto_detect.min_confidence,
+                                0.55..=0.95,
+                            )
+                            .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        self.dirty_config = true;
+                    }
+                });
+
+                let active_id = self.config.active_map;
+                let fp_count = self
+                    .maps
+                    .get(&active_id)
+                    .map(|m| m.fingerprints.len())
+                    .unwrap_or(0);
+                let cap_key = self.config.hotkeys.capture_fingerprint.display_name();
+                ui.label(
+                    RichText::new(format!(
+                        "[{}] 当前指纹样本: {} 份（已内置基准指纹，局内按 {} 可追加实时校准样本）",
+                        active_id.name_zh(),
+                        fp_count,
+                        cap_key
+                    ))
+                    .color(TEXT_MUTED)
+                    .size(11.5),
+                );
+
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("立即采集屏幕指纹").clicked() {
+                        self.pending_clean_capture =
+                            Some((2, PendingCapture::LearnFingerprint(active_id)));
+                    }
+                    if ui.button("从参考底图生成指纹").clicked() {
+                        if let Some(path) = storage::find_background_image(
+                            &self.base_dir,
+                            &self.config.custom_background_dir,
+                            active_id,
+                        ) {
+                            match fingerprint_from_image_file(&path, "参考底图生成") {
+                                Ok(fp) => {
+                                    if let Some(map) = self.maps.get_mut(&active_id) {
+                                        map.fingerprints.push(fp);
+                                        self.dirty_maps.insert(active_id, true);
+                                        self.set_toast(format!(
+                                            "已从底图生成 [{}] 地图指纹",
+                                            active_id.name_zh()
+                                        ));
+                                    }
+                                }
+                                Err(err) => self.set_toast(format!("读取底图失败: {err}")),
+                            }
+                        } else {
+                            self.set_toast(format!(
+                                "未找到 data/backgrounds/{}.png（或 .jpg/.webp）",
+                                active_id.slug()
+                            ));
+                        }
+                    }
+                    if fp_count > 0 && ui.button("清空样本").clicked() {
+                        if let Some(map) = self.maps.get_mut(&active_id) {
+                            map.fingerprints.clear();
+                            self.dirty_maps.insert(active_id, true);
+                            self.set_toast("已清空当前地图的自动识别样本");
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+        egui::Frame::NONE
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(RichText::new("离线参考底图预览（可选）").color(TEXT_PRIMARY).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "把地图图片放入 data/backgrounds/{}.png 可离线对照微调",
+                        self.config.active_map.slug()
+                    ))
+                    .color(TEXT_MUTED)
+                    .size(11.5),
+                );
+                ui.checkbox(&mut self.show_bg_preview, "控制面板打开时显示参考底图");
+                if self.show_bg_preview {
+                    ui.horizontal(|ui| {
+                        ui.label("底图透明度");
+                        ui.add(egui::Slider::new(&mut self.bg_preview_opacity, 0.15..=1.0));
+                    });
+                }
+                if ui.button("刷新底图缓存").clicked() {
+                    self.bg_textures.clear();
+                }
+            });
+    }
+
+    fn ui_tab_editor(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut self.editor_tool,
                 EditorTool::SelectDrag,
-                "🖱 选择/拖拽点位",
+                "选择 / 拖拽点位",
             );
             ui.selectable_value(
                 &mut self.editor_tool,
                 EditorTool::PlaceMarker,
-                "➕ 点击添加点位",
+                "点击新增点位",
             );
         });
-        ui.small("快捷操作：Shift+左键 随时添加点位 · 右键点位直接删除 · Ctrl+Z 撤销");
+        ui.label(
+            RichText::new("Shift+左键随时新增 · 右键点位删除 · Ctrl+Z 撤销")
+                .color(TEXT_MUTED)
+                .size(11.5),
+        );
 
         ui.add_space(6.0);
-        ui.label("新建点位类型");
+        ui.label(RichText::new("新增点位类别").color(TEXT_PRIMARY).strong());
         ui.horizontal_wrapped(|ui| {
             for kind in MarkerKind::ALL {
                 let selected = self.place_kind == kind;
-                let color = kind_color(kind, self.place_priority);
-                let text = egui::RichText::new(kind.short_label_zh()).color(color);
-                if ui.selectable_label(selected, text).clicked() {
+                let color = self.config.colors.color32(kind);
+                let btn = egui::Button::new(
+                    RichText::new(format!("● {}", kind.label_zh()))
+                        .size(12.0)
+                        .color(if selected { Color32::WHITE } else { color }),
+                )
+                .fill(if selected { ACCENT_CRIMSON } else { BG_CARD_ALT })
+                .corner_radius(CornerRadius::same(5));
+                if ui.add(btn).clicked() {
                     self.place_kind = kind;
                 }
             }
         });
-        ui.checkbox(
-            &mut self.place_priority,
-            "标记为高价值/重点（如金收银机、军械库、密集出生点）",
-        );
 
-        ui.separator();
-
-        // Selected marker inspector
+        ui.add_space(8.0);
         let active_id = self.config.active_map;
         if let Some(idx) = self.selected_marker_idx {
             let mut delete_requested = false;
             let mut modified = false;
 
-            if let Some(map) = self.maps.get_mut(&active_id) {
-                if let Some(marker) = map.markers.get_mut(idx) {
-                    ui.label(format!("当前选中点位 (#{})", idx + 1));
-                    ui.horizontal(|ui| {
-                        ui.label("类型");
-                        egui::ComboBox::from_id_salt("marker_kind_combo")
-                            .selected_text(marker.kind.label_zh())
-                            .show_ui(ui, |ui| {
-                                for kind in MarkerKind::ALL {
-                                    if ui
-                                        .selectable_value(&mut marker.kind, kind, kind.label_zh())
-                                        .changed()
-                                    {
-                                        modified = true;
-                                    }
+            egui::Frame::NONE
+                .fill(BG_CARD)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    if let Some(map) = self.maps.get_mut(&active_id) {
+                        if let Some(marker) = map.markers.get_mut(idx) {
+                            ui.label(
+                                RichText::new(format!("已选中点位 (#{})", idx + 1))
+                                    .color(TEXT_PRIMARY)
+                                    .strong(),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("类别");
+                                egui::ComboBox::from_id_salt("marker_kind_combo")
+                                    .selected_text(marker.kind.label_zh())
+                                    .show_ui(ui, |ui| {
+                                        for kind in MarkerKind::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut marker.kind,
+                                                    kind,
+                                                    kind.label_zh(),
+                                                )
+                                                .changed()
+                                            {
+                                                modified = true;
+                                            }
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("名称");
+                                if ui.text_edit_singleline(&mut marker.label).changed() {
+                                    modified = true;
                                 }
                             });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("标签");
-                        if ui.text_edit_singleline(&mut marker.label).changed() {
-                            modified = true;
+                            let mut note_str = marker.note.clone().unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                ui.label("备注");
+                                if ui.text_edit_singleline(&mut note_str).changed() {
+                                    marker.note = if note_str.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(note_str)
+                                    };
+                                    modified = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("坐标");
+                                modified |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut marker.x)
+                                            .speed(0.002)
+                                            .range(0.0..=1.0)
+                                            .prefix("X: "),
+                                    )
+                                    .changed();
+                                modified |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut marker.y)
+                                            .speed(0.002)
+                                            .range(0.0..=1.0)
+                                            .prefix("Y: "),
+                                    )
+                                    .changed();
+                            });
+                            if ui.button("删除该点位").clicked() {
+                                delete_requested = true;
+                            }
+                        } else {
+                            self.selected_marker_idx = None;
                         }
-                    });
-                    let mut note_str = marker.note.clone().unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        ui.label("备注");
-                        if ui.text_edit_singleline(&mut note_str).changed() {
-                            marker.note = if note_str.trim().is_empty() {
-                                None
-                            } else {
-                                Some(note_str)
-                            };
-                            modified = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("坐标");
-                        modified |= ui
-                            .add(
-                                egui::DragValue::new(&mut marker.x)
-                                    .speed(0.002)
-                                    .range(0.0..=1.0)
-                                    .prefix("X: "),
-                            )
-                            .changed();
-                        modified |= ui
-                            .add(
-                                egui::DragValue::new(&mut marker.y)
-                                    .speed(0.002)
-                                    .range(0.0..=1.0)
-                                    .prefix("Y: "),
-                            )
-                            .changed();
-                    });
-                    if ui
-                        .checkbox(&mut marker.priority, "重点高亮外圈")
-                        .changed()
-                    {
-                        modified = true;
                     }
-                    if ui.button("🗑 删除该点位").clicked() {
-                        delete_requested = true;
-                    }
-                } else {
-                    self.selected_marker_idx = None;
-                }
-            }
+                });
 
             if modified {
                 self.dirty_maps.insert(active_id, true);
@@ -1240,24 +1871,28 @@ impl HMapApp {
                 }
             }
         } else {
-            ui.small("在地图上左键点击任意点位可查看/拖拽修改属性。");
+            ui.label(
+                RichText::new("在地图上点击任意圆点即可选中、拖拽位置或编辑属性。")
+                    .color(TEXT_MUTED)
+                    .size(12.0),
+            );
         }
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("↩ 撤销 (Ctrl+Z)"))
+                .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("撤销 (Ctrl+Z)"))
                 .clicked()
             {
                 self.perform_undo();
             }
-            if ui.button("恢复当前地图默认点位").clicked() {
+            if ui.button("恢复当前地图 2.10 默认点位").clicked() {
                 match storage::reset_map_to_default(&self.base_dir, active_id) {
                     Ok(fresh) => {
                         self.maps.insert(active_id, fresh);
                         self.dirty_maps.insert(active_id, false);
                         self.selected_marker_idx = None;
-                        self.set_toast(format!("已恢复 [{}] 默认点位", active_id.name_zh()));
+                        self.set_toast(format!("已恢复 [{}] 2.10 默认点位", active_id.name_zh()));
                     }
                     Err(err) => self.set_toast(format!("恢复失败: {err}")),
                 }
@@ -1278,26 +1913,20 @@ impl HMapApp {
             egui::Id::new("hmap_toast"),
         ));
         let screen = ctx.screen_rect();
-        let galley = painter.layout_no_wrap(
-            msg,
-            FontId::proportional(13.0),
-            Color32::from_rgb(252, 245, 224),
-        );
+        let galley = painter.layout_no_wrap(msg, FontId::proportional(13.0), TEXT_PRIMARY);
         let pad = Vec2::new(14.0, 8.0);
         let size = galley.size() + pad * 2.0;
-        let rect = Rect::from_center_size(
-            Pos2::new(screen.center().x, screen.min.y + 34.0),
-            size,
-        );
+        let rect =
+            Rect::from_center_size(Pos2::new(screen.center().x, screen.min.y + 34.0), size);
         painter.rect_filled(
             rect,
-            CornerRadius::same(6),
-            Color32::from_rgba_unmultiplied(18, 16, 13, 232),
+            CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(15, 19, 26, 238),
         );
         painter.rect_stroke(
             rect,
-            CornerRadius::same(6),
-            Stroke::new(1.2_f32, Color32::from_rgb(228, 184, 92)),
+            CornerRadius::same(7),
+            Stroke::new(1.2_f32, ACCENT_CRIMSON),
             StrokeKind::Inside,
         );
         painter.galley(rect.min + pad, galley, Color32::WHITE);
@@ -1310,7 +1939,7 @@ impl eframe::App for HMapApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Handle clean 1-frame hidden capture (so fingerprints contain pure in-game map pixels)
+        // Handle clean hidden-frame screen capture for fingerprints / auto-detect
         if let Some((remaining_frames, action)) = self.pending_clean_capture.clone() {
             if remaining_frames > 0 {
                 self.pending_clean_capture = Some((remaining_frames - 1, action));
@@ -1322,57 +1951,51 @@ impl eframe::App for HMapApp {
             }
         }
 
-        // Handle Ctrl+Z undo inside Editor Mode
-        if self.editor_mode && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
+        if self.panel_open && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
             self.perform_undo();
         }
 
-        let events = self.poll_keys(ctx);
+        // If recording a new custom hotkey, suspend global hotkey actions so binding never fires accidentally
+        let recording = self.handle_hotkey_recording(ctx);
+        let events = if recording {
+            HotkeyEvents::default()
+        } else {
+            self.poll_hotkeys(ctx)
+        };
 
-        if events.exit_pressed {
+        if events.exit_app_pressed {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        if events.f1_pressed {
-            self.switch_map(MapId::StillwaterBayou, "手动 F1");
+        if events.map_stillwater_pressed {
+            self.switch_map(MapId::StillwaterBayou, "手动切换");
         }
-        if events.f2_pressed {
-            self.switch_map(MapId::LawsonDelta, "手动 F2");
+        if events.map_lawson_pressed {
+            self.switch_map(MapId::LawsonDelta, "手动切换");
         }
-        if events.f3_pressed {
-            self.switch_map(MapId::DeSalle, "手动 F3");
+        if events.map_desalle_pressed {
+            self.switch_map(MapId::DeSalle, "手动切换");
         }
-        if events.f4_pressed {
-            self.switch_map(MapId::MammonsGulch, "手动 F4");
+        if events.map_mammons_pressed {
+            self.switch_map(MapId::MammonsGulch, "手动切换");
         }
-        if events.f5_pressed {
-            // Cycle quick preset: All -> Spawns+Cash -> Spawns Only -> All
-            let f = &mut self.config.filters;
-            if f.spawn && f.workbench && f.cash_register && f.watchtower && f.cache {
-                f.workbench = false;
-                f.watchtower = false;
-                f.cache = false;
-                self.set_toast("筛选切换: 仅出生点 + 收银机");
-            } else if f.spawn && f.cash_register && !f.workbench {
-                f.cash_register = false;
-                self.set_toast("筛选切换: 仅玩家出生点");
-            } else {
-                f.spawn = true;
-                f.workbench = true;
-                f.cash_register = true;
-                f.watchtower = true;
-                f.cache = true;
-                self.set_toast("筛选切换: 显示全部固定点位");
-            }
+        if events.toggle_xp_group_pressed {
+            let next = !self.config.filters.is_xp_group_enabled();
+            self.config.filters.set_xp_group(next);
             self.dirty_config = true;
+            self.set_toast(if next {
+                "可刷经验点（猎塔/瞭望塔/军械库）: 已开启"
+            } else {
+                "可刷经验点（猎塔/瞭望塔/军械库）: 已关闭"
+            });
         }
-        if events.f6_pressed {
+        if events.capture_fingerprint_pressed {
             let active_id = self.config.active_map;
             self.pending_clean_capture = Some((2, PendingCapture::LearnFingerprint(active_id)));
             ctx.request_repaint();
             return;
         }
-        if events.f7_pressed {
+        if events.toggle_auto_detect_pressed {
             self.config.auto_detect.enabled = !self.config.auto_detect.enabled;
             self.dirty_config = true;
             self.set_toast(if self.config.auto_detect.enabled {
@@ -1381,51 +2004,60 @@ impl eframe::App for HMapApp {
                 "自动识别地图: 已关闭"
             });
         }
-        if events.f8_pressed {
-            self.editor_mode = !self.editor_mode;
-            self.set_toast(if self.editor_mode {
-                "已进入编辑/校准模式 (F8 返回穿透覆盖)"
+        if events.toggle_control_panel_pressed {
+            self.panel_open = !self.panel_open;
+            let show_key = self.config.hotkeys.show_overlay.display_name();
+            let panel_key = self.config.hotkeys.toggle_control_panel.display_name();
+            self.set_toast(if self.panel_open {
+                format!("已打开控制面板 ({panel_key} 返回游戏穿透覆盖)")
             } else {
-                "已返回游戏穿透覆盖模式 — 按住 Tab 显示标记"
+                format!("已返回游戏穿透覆盖模式 — 按住 {show_key} 显示点位")
             });
         }
-        if events.f9_pressed {
+        if events.lock_overlay_pressed {
             self.locked_visible = !self.locked_visible;
+            let show_key = self.config.hotkeys.show_overlay.display_name();
+            let lock_key = self.config.hotkeys.lock_overlay.display_name();
             self.set_toast(if self.locked_visible {
-                "覆盖层已锁定常显 (F9 解锁)"
+                format!("覆盖层已锁定常显 ({lock_key} 解锁)")
             } else {
-                "覆盖层已恢复 Tab 触发"
+                format!("覆盖层已恢复 {show_key} 触发")
             });
         }
 
-        if events.tab_pressed {
+        if events.show_overlay_pressed {
             if self.config.trigger_mode == TriggerMode::ToggleTab {
-                self.tab_toggled_visible = !self.tab_toggled_visible;
+                self.overlay_toggled_visible = !self.overlay_toggled_visible;
             }
             if self.config.auto_detect.enabled && self.has_any_fingerprints() {
                 let cooldown_ok = self
                     .last_detect_at
-                    .map(|t| t.elapsed() >= Duration::from_millis(self.config.auto_detect.cooldown_ms))
+                    .map(|t| {
+                        t.elapsed() >= Duration::from_millis(self.config.auto_detect.cooldown_ms)
+                    })
                     .unwrap_or(true);
                 if cooldown_ok {
-                    self.pending_detect_at =
-                        Some(Instant::now() + Duration::from_millis(self.config.auto_detect.delay_ms));
+                    self.pending_detect_at = Some(
+                        Instant::now() + Duration::from_millis(self.config.auto_detect.delay_ms),
+                    );
                 }
             }
         }
-        if events.tab_released {
+        if events.show_overlay_released {
             self.pending_detect_at = None;
         }
 
-        let overlay_active = self.editor_mode
+        let overlay_active = self.panel_open
             || self.locked_visible
             || match self.config.trigger_mode {
-                TriggerMode::HoldTab => events.tab_down,
-                TriggerMode::ToggleTab => self.tab_toggled_visible,
+                TriggerMode::HoldTab => {
+                    events.show_overlay_down
+                        || self.check_key_down(ctx, self.config.hotkeys.show_overlay)
+                }
+                TriggerMode::ToggleTab => self.overlay_toggled_visible,
             };
 
-        // Fire scheduled auto-detect after Tab fade-in delay
-        if overlay_active && !self.editor_mode {
+        if overlay_active && !self.panel_open {
             if let Some(target_time) = self.pending_detect_at {
                 if Instant::now() >= target_time {
                     self.pending_detect_at = None;
@@ -1438,7 +2070,6 @@ impl eframe::App for HMapApp {
 
         self.sync_passthrough(ctx);
 
-        // Transparent full-screen container
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |_ui| {});
@@ -1448,20 +2079,78 @@ impl eframe::App for HMapApp {
             self.draw_map_canvas(ctx, screen_rect);
         }
 
-        if self.editor_mode {
-            self.draw_editor_panel(ctx);
+        if self.panel_open {
+            self.draw_control_panel(ctx);
         }
 
         self.draw_toast(ctx);
 
-        // Keep CPU overhead near zero while idle, responsive when Tab is held or editing
-        let interval = if self.editor_mode || overlay_active {
+        let interval = if self.panel_open || overlay_active || self.recording_hotkey.is_some() {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(25)
         };
         ctx.request_repaint_after(interval);
     }
+}
+
+/// Custom animated capsule toggle slider matching the reference dark UI (crimson red ON / slate OFF).
+fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let desired_size = Vec2::new(38.0, 21.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let radius = rect.height() * 0.5;
+        let bg = lerp_color(TOGGLE_OFF_BG, ACCENT_CRIMSON, how_on);
+        let bg = if response.hovered() {
+            brighten(bg, 14)
+        } else {
+            bg
+        };
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius.round() as u8), bg);
+
+        let circle_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let center = Pos2::new(circle_x, rect.center().y);
+        let knob_color = lerp_color(TOGGLE_OFF_KNOB, TOGGLE_ON_KNOB, how_on);
+        ui.painter().circle_filled(center, radius - 3.2, knob_color);
+    }
+
+    response
+}
+
+fn draw_row_divider(ui: &mut Ui) {
+    let available = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(available, 7.0), Sense::hover());
+    let y = rect.center().y;
+    ui.painter().line_segment(
+        [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+        Stroke::new(1.0_f32, Color32::from_rgb(30, 37, 49)),
+    );
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp_u8 = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgb(
+        lerp_u8(a.r(), b.r()),
+        lerp_u8(a.g(), b.g()),
+        lerp_u8(a.b(), b.b()),
+    )
+}
+
+fn brighten(c: Color32, delta: u8) -> Color32 {
+    Color32::from_rgb(
+        c.r().saturating_add(delta),
+        c.g().saturating_add(delta),
+        c.b().saturating_add(delta),
+    )
 }
 
 fn load_texture_from_path(
@@ -1481,30 +2170,31 @@ fn load_texture_from_path(
 
 fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = Color32::from_rgba_unmultiplied(18, 16, 14, 238);
+    visuals.window_fill = BG_WINDOW;
     visuals.panel_fill = Color32::TRANSPARENT;
-    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(176, 141, 78));
-    visuals.selection.bg_fill = Color32::from_rgb(142, 104, 44);
+    visuals.extreme_bg_color = Color32::from_rgb(12, 15, 22);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.selection.bg_fill = ACCENT_CRIMSON;
+    visuals.widgets.inactive.bg_fill = BG_CARD_ALT;
+    visuals.widgets.inactive.weak_bg_fill = BG_CARD_ALT;
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 46, 62);
+    visuals.widgets.active.bg_fill = ACCENT_CRIMSON;
     ctx.set_visuals(visuals);
 }
 
-/// Probe local/system CJK font files so Chinese map names & UI labels render cleanly without missing-glyph boxes.
 fn install_cjk_fonts(ctx: &egui::Context) {
     let candidates = [
         "assets/font.ttf",
         "assets/font.ttc",
-        // Windows system Chinese fonts
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\simhei.ttf",
         r"C:\Windows\Fonts\simsun.ttc",
-        // Linux system CJK fonts
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-        // macOS
         "/System/Library/Fonts/PingFang.ttc",
     ];
 
@@ -1529,5 +2219,5 @@ fn install_cjk_fonts(ctx: &egui::Context) {
             return;
         }
     }
-    log::warn!("No CJK system font found; Chinese labels may require placing a font at assets/font.ttf");
+    log::warn!("No CJK system font found; place a font at assets/font.ttf if needed");
 }
