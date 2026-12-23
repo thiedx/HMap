@@ -3,6 +3,7 @@ name: Build Windows Release
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -10,6 +11,8 @@ on:
 jobs:
   test-linux:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v6
         env:
@@ -20,6 +23,8 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
         env:
@@ -45,3 +50,43 @@ jobs:
         with:
           name: HMap-windows-x64
           path: dist/HMap-windows-x64.zip
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $notes = @'
+          ## HMap — 《猎杀对决 1896》2.10 战术地图覆盖工具
+
+          ### 核心功能
+          - **2.10 最新四图点位数据**：覆盖静水河口、劳森三角洲、德萨尔、玛门峡谷四张地图，精简聚焦 **6 类核心点位**（军械库、猎塔、瞭望塔、工作台、收银机、2.10 Winter's Gift 圣诞箱），其余点位自动隐藏。
+          - **纯色圆点 & 自由配色缩放**：点击各类别左侧圆点即可展开独立 R/G/B 调色滑块，顶部支持统一调节全局圆点大小与透明度。
+          - **一体化深色控制面板 & 快捷键自定义**：
+            - 支持对全部 14 项快捷键自由录制（含鼠标侧键、小键盘，冲突自动互换）。
+            - 6 类点位默认绑定小键盘 `Num1`–`Num6` 一键开关；`F1`–`F4` 切换地图；`F8` 开关控制面板/游戏穿透；`F9` 锁定常显；`End` 退出。
+          - **地图框校准与点位编辑**：支持直接拖拽屏幕红框与四角等比校准，以及点位选中拖拽、新增、属性编辑、右键删除与 `Ctrl+Z` 撤销。
+          - **持续前台顶层 & 鼠标穿透（EAC 安全）**：内置管理员/DPI 清单与持续 Win32 Z-order 置顶守卫，点击游戏画面不切后台、不抢游戏焦点；纯外部透明覆盖层，不读内存、不注入 DLL、不 Hook 渲染。
+
+          ### 使用说明
+          1. 下载解压 `HMap-windows-x64.zip`，双击运行 `hmap.exe`（首次运行请允许管理员权限提示，防止 Windows UIPI 拦截置顶或 `Tab` 按键检测）。
+          2. 将游戏画面显示模式设为 **全屏窗口化（Fullscreen Windowed）** 或 **无边框窗口（Borderless）**。
+          3. 在控制面板完成点位配置与地图框对齐后，点击 **「进入游戏穿透 (F8)」**，局内长按 `Tab` 即可显示/松开隐藏点位。
+          '@
+          Set-Content -Path dist/release-notes.md -Value $notes -Encoding utf8NoBOM
+          $PSNativeCommandUseErrorActionPreference = $false
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view "$env:TAG_NAME" 2>$null | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+          if ($releaseExists) {
+            gh release upload "$env:TAG_NAME" dist/HMap-windows-x64.zip --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit "$env:TAG_NAME" --title "HMap $env:TAG_NAME (Hunt: Showdown 1896 v2.10)" --notes-file dist/release-notes.md --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create "$env:TAG_NAME" dist/HMap-windows-x64.zip --title "HMap $env:TAG_NAME (Hunt: Showdown 1896 v2.10)" --notes-file dist/release-notes.md --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
